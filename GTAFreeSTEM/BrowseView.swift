@@ -44,7 +44,6 @@ struct BrowseView: View {
     let surface: BrowseSurface
     let onReturnToHub: (() -> Void)?
     @StateObject private var locationManager = HuntLocationManager()
-    @State private var alertsPresented = false
     @State private var saveSearchPresented = false
     @State private var filtersPresented = false
     @State private var websiteUnavailable = false
@@ -75,13 +74,15 @@ struct BrowseView: View {
                 ScrollView {
                     VStack(spacing: AppSpacing.standard) {
                         queryField
-                        if displayMode == .list { hero }
                         searchControls
-
-                        // Controls must stay reachable even when a live feed has
-                        // thousands of results. Putting them after the directory
-                        // made Alerts and Nearby effectively disappear on phones.
-                        huntPanel
+                        if usesCompactAccessibilityLayout {
+                            resultCount
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            huntFeedback
+                        } else {
+                            huntPanel
+                            resultsSummary
+                        }
                         resultsContent
                     }
                     .frame(maxWidth: 880)
@@ -101,6 +102,8 @@ struct BrowseView: View {
             }
             .navigationTitle(session.text(surface.titleKey))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Brand.canvas(for: colorScheme), for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 if let onReturnToHub, navigationPath.isEmpty {
                     ToolbarItem(placement: .topBarLeading) {
@@ -109,23 +112,20 @@ struct BrowseView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if usesCompactAccessibilityLayout {
+                        browseOptions
+                    }
                     Button {
                         Task { await store.refresh(cache: persistenceContext) }
                     } label: {
                         Label(session.text("refreshResearch"), systemImage: "arrow.clockwise")
-                            .labelStyle(.titleAndIcon)
+                            .labelStyle(.iconOnly)
                     }
                     .accessibilityIdentifier("browse-refresh")
                 }
             }
             .navigationDestination(for: Opportunity.self) { opportunity in
                 OpportunityDetailView(opportunity: opportunity)
-            }
-            .sheet(isPresented: $alertsPresented) {
-                OpportunityAlertsSheet().environmentObject(session).environmentObject(store)
-                    .environment(\.layoutDirection, session.language.layoutDirection)
-                    .environment(\.locale, Locale(identifier: session.language.localeIdentifier))
-                    .dynamicTypeSize(dynamicTypeSize)
             }
             .sheet(isPresented: $saveSearchPresented) {
                 SaveNamedSearchSheet().environmentObject(session).environmentObject(store)
@@ -167,10 +167,24 @@ struct BrowseView: View {
             .onChange(of: session.language) { _, _ in
                 Task { await preparePresentedSurface() }
             }
-            .onReceive(store.$opportunities) { records in
-                mapProjection.prepare(records)
+            .task(id: store.query) {
+                // Only live-preview typing on this page. The filter sheet and
+                // saved presets own their own immediate preview.
+                guard searchFocused else { return }
+                try? await Task.sleep(for: .milliseconds(220))
+                guard !Task.isCancelled else { return }
+                await store.previewCurrentFilters()
             }
-            .onAppear { mapProjection.resumeIfInterrupted(store.opportunities) }
+            .onReceive(store.$opportunities) { records in
+                if displayMode == .map { mapProjection.prepare(records) }
+            }
+            .onChange(of: displayMode) { _, mode in
+                if mode == .map { mapProjection.prepare(store.opportunities) }
+                else { mapProjection.cancel() }
+            }
+            .onAppear {
+                if displayMode == .map { mapProjection.resumeIfInterrupted(store.opportunities) }
+            }
             .onDisappear {
                 searchFocused = false
                 mapProjection.cancel()
@@ -190,7 +204,11 @@ struct BrowseView: View {
                 .foregroundStyle(Brand.mutedText(for: colorScheme))
                 .accessibilityHidden(true)
 
-            TextField(session.text("searchPlaceholder"), text: $store.query)
+            TextField(
+                session.text("searchPlaceholder"),
+                text: $store.query,
+                prompt: Text(session.text("searchPlaceholder")).foregroundStyle(Brand.mutedText(for: colorScheme))
+            )
                 .font(PortfolioTypography.body)
                 .focused($searchFocused)
                 .submitLabel(.search)
@@ -199,13 +217,14 @@ struct BrowseView: View {
                 .accessibilityIdentifier("browse-query")
                 .onSubmit {
                     searchFocused = false
-                    Task { await store.refresh(cache: persistenceContext) }
+                    Task { await store.applyBrowseSelection(cache: persistenceContext) }
                 }
+                .frame(minHeight: 44)
 
             if !store.query.isEmpty {
                 Button {
                     store.query = ""
-                    searchFocused = true
+                    Task { await store.applyBrowseSelection(cache: persistenceContext) }
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 18))
@@ -231,32 +250,67 @@ struct BrowseView: View {
         }
     }
 
-    private var hero: some View {
-        HStack(alignment: .center, spacing: 10) {
-            BrandLogoImage(size: 38)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(OpportunityResultCountText.string(store.activeCount, language: session.language))
-                    .font(PortfolioTypography.headline.weight(.bold))
-                    .foregroundStyle(Brand.outline(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("\(session.text("loadedFrom")) \(localizedDataSource)")
-                    .font(PortfolioTypography.caption)
-                    .foregroundStyle(Brand.mutedText(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                if let lastUpdated = store.lastUpdated {
-                    Text("\(session.text("date")): \(session.formattedDate(lastUpdated))")
-                        .font(PortfolioTypography.caption)
-                        .foregroundStyle(Brand.mutedText(for: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("feed-last-updated")
-                }
+    private var usesCompactAccessibilityLayout: Bool {
+        surface == .opportunities && horizontalSizeClass == .compact && dynamicTypeSize.isAccessibilitySize
+    }
+
+    private var browseOptions: some View {
+        Menu {
+            nearbyButton
+            alertsButton
+            Section {
+                feedStatusLines
             }
-            Spacer(minLength: 4)
-            if store.isLoading { ProgressView().tint(Brand.actionFill(for: colorScheme)) }
-            ThemeToolbarButton(showLabel: false)
+        } label: {
+            Label(session.text("exploreMore"), systemImage: "ellipsis.circle")
         }
-        .padding(.vertical, 4)
+        .accessibilityHint(
+            [locationButtonTitle, session.text("alerts"), localizedDataSource]
+                .formatted(.list(type: .and).locale(Locale(identifier: session.language.localeIdentifier)))
+        )
+        .accessibilityIdentifier("browse-options")
+    }
+
+    private var resultsSummary: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                resultCount
+                Spacer(minLength: 0)
+                feedStatus
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                resultCount
+                feedStatus
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var resultCount: some View {
+        HStack(spacing: 8) {
+            Text(OpportunityResultCountText.string(store.activeCount, language: session.language))
+                .font(PortfolioTypography.headline.weight(.bold))
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("browse-result-count")
+            if store.isLoading { ProgressView().accessibilityLabel(session.text("checkingLiveSources")) }
+        }
+    }
+
+    private var feedStatus: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            feedStatusLines
+        }
+        .font(PortfolioTypography.caption)
+        .foregroundStyle(Brand.mutedText(for: colorScheme))
+    }
+
+    @ViewBuilder
+    private var feedStatusLines: some View {
+        Text(localizedDataSource)
+        if let lastUpdated = store.lastUpdated {
+            Text(session.formattedDate(lastUpdated))
+                .accessibilityIdentifier("feed-last-updated")
+        }
     }
 
     private var searchControls: some View {
@@ -280,40 +334,60 @@ struct BrowseView: View {
                 }
             }
 
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(spacing: 10) {
-                    filterButton
-                    huntButton
-                }
-            } else {
+            if usesCompactAccessibilityLayout {
+                filterButton
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) {
-                        filterButton
-                        huntButton
-                    }
-
-                    VStack(spacing: 10) {
-                        filterButton
-                        huntButton
-                    }
+                    HStack(spacing: AppSpacing.small) { displayModeButtons }
+                        .fixedSize(horizontal: true, vertical: false)
+                    VStack(spacing: AppSpacing.small) { displayModeButtons }
+                }
+            } else if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 8) { filterButton; displayPicker }
+            } else {
+                HStack(spacing: 10) {
+                    filterButton
+                    displayPicker
                 }
             }
-
-            Picker(session.text("view"), selection: $displayMode) {
-                ForEach(BrowseDisplayMode.allCases) { mode in
-                    Text(session.text(mode.textKey)).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
         }
-        .padding(.bottom, 2)
+    }
+
+    private var displayPicker: some View {
+        Picker(session.text("view"), selection: $displayMode) {
+            ForEach(BrowseDisplayMode.allCases) { mode in
+                Text(session.text(mode.textKey)).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        .frame(minHeight: 44)
+    }
+
+    private var displayModeButtons: some View {
+        ForEach(BrowseDisplayMode.allCases) { mode in
+            Button {
+                displayMode = mode
+            } label: {
+                HStack(spacing: AppSpacing.xSmall) {
+                    if mode == displayMode {
+                        Image(systemName: "checkmark")
+                            .accessibilityHidden(true)
+                    }
+                    Text(session.text(mode.textKey))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(PortfolioTypography.body)
+                .frame(minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityAddTraits(mode == displayMode ? .isSelected : [])
+        }
     }
 
     private var modeButtons: some View {
         ForEach(surface.modes) { mode in
             Button {
                 store.mode = mode
-                Task { await store.refresh(cache: persistenceContext) }
+                Task { await store.applyBrowseSelection(cache: persistenceContext) }
             } label: {
                 Text(modeTitle(for: mode))
                     .fixedSize(horizontal: false, vertical: true)
@@ -336,23 +410,13 @@ struct BrowseView: View {
             filtersPresented = true
         } label: {
             Label(session.text("filters"), systemImage: store.filters.hasActiveFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                .fixedSize(horizontal: true, vertical: true)
-                .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .buttonStyle(StoryButtonStyle(kind: .quiet))
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 12))
+        .controlSize(.large)
+        .accessibilityValue(store.savedSearches.first { $0.id == store.activeSavedSearchID }?.name ?? "")
         .accessibilityIdentifier("browse-filters")
-    }
-
-    private var huntButton: some View {
-        Button {
-            Task { await store.refresh(cache: persistenceContext) }
-        } label: {
-            Label(session.text("hunt"), systemImage: "sparkle.magnifyingglass")
-                .fixedSize(horizontal: true, vertical: true)
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(StoryButtonStyle(kind: .primary))
-        .disabled(store.isLoading)
     }
 
     private var huntPanel: some View {
@@ -376,37 +440,42 @@ struct BrowseView: View {
                 }
             }
 
-            if store.filters.hasLocation || store.filters.sort != .date || store.newMatchesCount > 0 {
-                FlowLabels {
-                    if store.filters.hasLocation {
-                        StickerBadge(text: radiusLabel, color: Brand.sky, systemImage: "scope")
-                    }
-                    if store.filters.sort != .date {
-                        StickerBadge(text: session.text(store.filters.sort.textKey), color: Brand.lavender, systemImage: "arrow.up.arrow.down")
-                    }
-                    if store.newMatchesCount > 0 {
-                        StickerBadge(text: session.text("newCountShort").replacingOccurrences(of: "{count}", with: "\(store.newMatchesCount)"), color: Brand.coral, systemImage: "burst.fill")
-                    }
-                }
-            }
-
-            if store.isLoading && displayMode == .map {
-                ProgressView(session.text("checkingLiveSources"))
-            }
-            if let message = locationManager.message ?? store.notificationStatusMessage {
-                Text(message)
-                    .font(PortfolioTypography.footnote)
-                    .foregroundStyle(Brand.mutedText(for: colorScheme))
-            }
-
-            if let message = store.errorMessage {
-                Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .font(PortfolioTypography.footnote)
-                    .foregroundStyle(Brand.coral)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            huntFeedback
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var huntFeedback: some View {
+        if store.filters.programSource != .all || store.filters.hasLocation || store.filters.sort != .date || store.newMatchesCount > 0 {
+            FlowLabels {
+                if store.filters.programSource != .all {
+                    StickerBadge(text: session.text(store.filters.programSource.textKey), color: Brand.sky, systemImage: "building.2")
+                }
+                if store.filters.hasLocation {
+                    StickerBadge(text: radiusLabel, color: Brand.sky, systemImage: "scope")
+                }
+                if store.filters.sort != .date {
+                    StickerBadge(text: session.text(store.filters.sort.textKey), color: Brand.lavender, systemImage: "arrow.up.arrow.down")
+                }
+                if store.newMatchesCount > 0 {
+                    StickerBadge(text: session.text("newCountShort").replacingOccurrences(of: "{count}", with: "\(store.newMatchesCount)"), color: Brand.coral, systemImage: "burst.fill")
+                }
+            }
+        }
+
+        if let message = locationManager.message ?? store.notificationStatusMessage {
+            Text(message)
+                .font(PortfolioTypography.footnote)
+                .foregroundStyle(Brand.mutedText(for: colorScheme))
+        }
+
+        if let message = store.errorMessage, !(usesCompactAccessibilityLayout && store.opportunities.isEmpty) {
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .font(PortfolioTypography.footnote)
+                .foregroundStyle(Brand.coral)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private var nearbyButton: some View {
@@ -415,22 +484,20 @@ struct BrowseView: View {
         } label: {
             Label(locationButtonTitle, systemImage: "location.circle.fill")
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(StoryButtonStyle(kind: .secondary))
+        .buttonStyle(.borderless)
     }
 
     private var alertsButton: some View {
         Button {
-            alertsPresented = true
+            OpportunityAlertRouter.shared.open()
         } label: {
             Label(session.text("alerts"), systemImage: "bell.badge.fill")
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(StoryButtonStyle(kind: .quiet))
+        .buttonStyle(.borderless)
         .accessibilityIdentifier("browse-alerts")
     }
 
@@ -448,13 +515,22 @@ struct BrowseView: View {
                             .overlay(Brand.surfaceStroke(for: colorScheme))
 
                         Link(destination: sourceURL) {
-                            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                Label(session.text("source"), systemImage: "arrow.up.right.square")
-                                    .font(PortfolioTypography.subheadline.weight(.semibold))
-                                Spacer(minLength: 0)
-                                Text(session.text("openProgramPage"))
-                                    .font(PortfolioTypography.caption)
-                                    .multilineTextAlignment(.trailing)
+                            let source = Label(session.text("source"), systemImage: "arrow.up.right.square")
+                                .font(PortfolioTypography.subheadline.weight(.semibold))
+                            let action = Text(session.text("openProgramPage"))
+                                .font(PortfolioTypography.caption)
+
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                    source.fixedSize()
+                                    Spacer(minLength: 0)
+                                    action.fixedSize()
+                                }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    source
+                                    action
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
                             }
                             .foregroundStyle(Brand.lake)
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -477,6 +553,14 @@ struct BrowseView: View {
         if store.isLoading {
             ContentUnavailableView(session.text("huntingNow"), systemImage: "hourglass")
                 .padding(.vertical, AppSpacing.large)
+        } else if usesCompactAccessibilityLayout {
+            VStack(alignment: .leading, spacing: AppSpacing.small) {
+                Text(store.errorMessage ?? session.text("noOpportunities"))
+                    .font(PortfolioTypography.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                emptyResultActions
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             ContentUnavailableView {
                 Label(
@@ -484,35 +568,40 @@ struct BrowseView: View {
                     systemImage: store.errorMessage == nil ? "magnifyingglass" : "wifi.exclamationmark"
                 )
             } actions: {
-                if hasResettableSearch {
-                    Button(session.text("reset"), action: resetEmptySearch)
-                        .buttonStyle(.bordered)
-                }
-
-                if store.errorMessage != nil {
-                    Button {
-                        openURL(Self.onlineBrowseURL) { accepted in
-                            websiteUnavailable = !accepted
-                        }
-                    } label: {
-                        Label(session.text("browseOnline"), systemImage: "arrow.up.right.square")
-                    }
-                    .accessibilityHint(session.text("opensWebsite"))
-                    .accessibilityIdentifier("browse-online")
-                    Text(session.text("opensWebsite"))
-                        .font(PortfolioTypography.caption)
-                    if websiteUnavailable {
-                        Text(session.text("websiteUnavailable"))
-                            .foregroundStyle(Brand.coral)
-                    }
-                }
-
-                if store.errorMessage != nil || !hasResettableSearch {
-                    Button(session.text("retry"), action: retryEmptySearch)
-                        .buttonStyle(.borderedProminent)
-                }
+                emptyResultActions
             }
             .padding(.vertical, AppSpacing.large)
+        }
+    }
+
+    @ViewBuilder
+    private var emptyResultActions: some View {
+        if hasResettableSearch {
+            Button(session.text("reset"), action: resetEmptySearch)
+                .buttonStyle(.bordered)
+        }
+
+        if store.errorMessage != nil {
+            Button {
+                openURL(Self.onlineBrowseURL) { accepted in
+                    websiteUnavailable = !accepted
+                }
+            } label: {
+                Label(session.text("browseOnline"), systemImage: "arrow.up.right.square")
+            }
+            .accessibilityHint(session.text("opensWebsite"))
+            .accessibilityIdentifier("browse-online")
+            Text(session.text("opensWebsite"))
+                .font(PortfolioTypography.caption)
+            if websiteUnavailable {
+                Text(session.text("websiteUnavailable"))
+                    .foregroundStyle(Brand.coral)
+            }
+        }
+
+        if store.errorMessage != nil || !hasResettableSearch {
+            Button(session.text("retry"), action: retryEmptySearch)
+                .buttonStyle(.borderedProminent)
         }
     }
 
@@ -527,10 +616,11 @@ struct BrowseView: View {
     private func resetEmptySearch() {
         // Reset every constraint that can hide an otherwise valid listing,
         // including a one-shot nearby coordinate retained inside the filters.
+        store.clearActiveSavedSearch()
         store.query = ""
         store.resetFilters()
         store.mode = surface.defaultMode
-        Task { await store.refresh(cache: persistenceContext) }
+        Task { await store.applyBrowseSelection(cache: persistenceContext) }
     }
 
     private func retryEmptySearch() {
@@ -761,7 +851,6 @@ struct BrowseView: View {
 struct ListingTranslationDemand: ViewModifier {
     @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var store: OpportunityStore
-    @State private var owner = UUID()
     let opportunity: Opportunity
 
     private var inputs: [ListingTranslationInput] {
@@ -769,6 +858,16 @@ struct ListingTranslationDemand: ViewModifier {
         return (titleFields + [("organization", opportunity.organization), ("city", opportunity.city)])
             .map { ListingTranslationInput(listingID: opportunity.id, field: $0.0, source: $0.1, sourceHint: opportunity.description) }
     }
+
+    func body(content: Content) -> some View {
+        content.modifier(VisibleListingTranslationDemand(inputs: inputs))
+    }
+}
+
+private struct VisibleListingTranslationDemand: ViewModifier {
+    @EnvironmentObject private var session: SessionStore
+    @State private var owner = UUID()
+    let inputs: [ListingTranslationInput]
 
     func body(content: Content) -> some View {
         content
@@ -805,6 +904,12 @@ struct OpportunityRow: View {
                     .font(PortfolioTypography.headline.weight(.semibold))
                     .foregroundStyle(Brand.outline(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
+                if let schedule = session.formattedSchedule(start: opportunity.startDate, end: opportunity.endDate) {
+                    Label(schedule, systemImage: "calendar")
+                        .font(PortfolioTypography.subheadline.weight(.semibold))
+                        .foregroundStyle(Brand.outline(for: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let notice = translationNotice {
                     Text(notice).font(PortfolioTypography.footnote)
                         .foregroundStyle(Brand.mutedText(for: colorScheme))
@@ -814,12 +919,6 @@ struct OpportunityRow: View {
                     .font(PortfolioTypography.subheadline)
                     .foregroundStyle(Brand.mutedText(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
-                if let schedule = session.formattedSchedule(start: opportunity.startDate, end: opportunity.endDate) {
-                    Label(schedule, systemImage: "calendar")
-                        .font(PortfolioTypography.caption)
-                        .foregroundStyle(Brand.mutedText(for: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
                 FlowLabels {
                     if let ageGuide = Self.ageGuideRange(for: opportunity) {
                         Text("\(session.text("ageGuide")): \(ageGuide)")
@@ -878,10 +977,13 @@ struct OpportunityRow: View {
     private var accessibilityLabel: String {
         var parts = [
             "\(session.text("details")): \(store.title(for: opportunity, session: session))",
-            "\(session.text("category")): \(session.categoryName(for: opportunity))",
-            "\(session.text("hostOrgName")): \(session.organization(for: opportunity))",
-            "\(session.text("city")) \(session.city(for: opportunity))"
+            "\(session.text("category")): \(session.categoryName(for: opportunity))"
         ]
+        if let schedule = session.formattedSchedule(start: opportunity.startDate, end: opportunity.endDate) {
+            parts.append("\(session.text("date")): \(schedule)")
+        }
+        parts.append("\(session.text("hostOrgName")): \(session.organization(for: opportunity))")
+        parts.append("\(session.text("city")) \(session.city(for: opportunity))")
         if let notice = translationNotice { parts.append(notice) }
         if let ageGuide = Self.ageGuideRange(for: opportunity) {
             parts.append("\(session.text("ageGuide")) \(ageGuide)")
@@ -889,9 +991,6 @@ struct OpportunityRow: View {
         parts.append(session.cost(for: opportunity))
         if opportunity.status == "needs_review" || opportunity.isNewFind == true {
             parts.append(session.text("newFind"))
-        }
-        if let scheduleText = session.formattedSchedule(start: opportunity.startDate, end: opportunity.endDate) {
-            parts.append("\(session.text("date")): \(scheduleText)")
         }
         if let distanceKm = opportunity.distanceKm {
             parts.append(session.text("distanceRadius").replacingOccurrences(of: "{km}", with: String(format: "%.1f", distanceKm)))
@@ -937,6 +1036,15 @@ struct OpportunityFilterSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker(session.text("programSource"), selection: $filters.programSource) {
+                        ForEach(OpportunityProgramSource.allCases) { source in
+                            Text(session.text(source.textKey)).tag(source)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("filter-program-source")
+                }
                 savedFiltersSection
                 Section(session.text("equity")) {
                     Toggle(session.text("black"), isOn: $filters.blackFocused)
@@ -959,34 +1067,25 @@ struct OpportunityFilterSheet: View {
                 } header: { Text(session.text("accessibilitySupportTitle")) }
                   footer: { Text(session.text("accessibilitySupportExplanation")) }
 
-                Section(session.text("region")) {
+                Section {
                     Picker(session.text("region"), selection: $filters.region) {
                         Text(session.text("allGta")).tag("All")
                         ForEach(regions, id: \.self) { region in
                             Text(region).tag(region)
                         }
                     }
-                }
-
-                Section(session.text("city")) {
                     Picker(session.text("city"), selection: $filters.city) {
                         Text(session.text("allCities")).tag("")
                         ForEach(cities, id: \.self) { city in
                             Text(city).tag(city)
                         }
                     }
-                }
-
-                Section(session.text("category")) {
                     Picker(session.text("category"), selection: $filters.category) {
                         Text(session.text("allCategories")).tag("All")
                         ForEach(categories, id: \.self) { category in
                             Text(session.categoryName(category)).tag(category)
                         }
                     }
-                }
-
-                Section(session.text("age")) {
                     Picker(session.text("age"), selection: $filters.age) {
                         Text(session.text("any")).tag("")
                         ForEach(0...17, id: \.self) { age in
@@ -1102,7 +1201,7 @@ struct OpportunityFilterSheet: View {
         Section(session.text("mySavedSearches")) {
             if compatiblePresets.isEmpty {
                 Text(session.text("noCompatibleFilters"))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Brand.mutedText(for: colorScheme))
             } else {
                 Menu {
                     Button(session.text("newFilter"), action: startNewFilter)
@@ -1124,6 +1223,7 @@ struct OpportunityFilterSheet: View {
                         Image(systemName: "chevron.up.chevron.down")
                     }
                     .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .accessibilityLabel(session.text("mySavedSearches"))
                 .accessibilityValue(selectedPreset?.name ?? session.text("newFilter"))
@@ -1132,7 +1232,11 @@ struct OpportunityFilterSheet: View {
             if let preset = selectedPreset, NamedSearchCriteria(query: preset.criteria.query, mode: preset.criteria.mode, filters: preset.criteria.filters) != criteria {
                 Text(session.text("filterModified")).font(PortfolioTypography.callout).foregroundStyle(.secondary)
             }
-            TextField(session.text("searchPlaceholder"), text: $store.query)
+            TextField(
+                session.text("searchPlaceholder"),
+                text: $store.query,
+                prompt: Text(session.text("searchPlaceholder")).foregroundStyle(Brand.mutedText(for: colorScheme))
+            )
                 .accessibilityIdentifier("filter-query")
             if previewing {
                 ProgressView(session.text("updatingFilterResults"))
@@ -1496,25 +1600,22 @@ private struct SaveNamedSearchSheet: View {
                 } footer: {
                     Text(session.text("savedFilterAlertExplanation"))
                 }
-                Section {
-                    Button(session.text(store.activeSavedSearchID == nil ? "saveSearch" : "updateSearch")) {
-                        save(updating: store.activeSavedSearchID)
-                    }
-                    .accessibilityIdentifier("confirm-save-search")
-                    if store.activeSavedSearchID != nil {
-                        Button(session.text("saveAsNew")) { save(updating: nil) }
-                            .disabled(persistedSearchID != nil)
-                    }
-                    if saving { ProgressView() }
-                    if savedButAlertsFailed {
-                        Text(session.text("filterSavedAlertsOff")).font(.headline)
-                        Text(store.notificationStatusMessage ?? session.text("notificationSaveError"))
-                            .foregroundStyle(Brand.coral).fixedSize(horizontal: false, vertical: true)
-                    } else if failed {
-                        Text(store.savedSearchError ?? session.text("savedSearchWriteError")).foregroundStyle(Brand.coral)
+                if store.activeSavedSearchID != nil || saving || failed || savedButAlertsFailed {
+                    Section {
+                        if store.activeSavedSearchID != nil {
+                            Button(session.text("saveAsNew")) { save(updating: nil) }
+                                .disabled(!canSave || persistedSearchID != nil)
+                        }
+                        if saving { ProgressView() }
+                        if savedButAlertsFailed {
+                            Text(session.text("filterSavedAlertsOff")).font(.headline)
+                            Text(store.notificationStatusMessage ?? session.text("notificationSaveError"))
+                                .foregroundStyle(Brand.coral).fixedSize(horizontal: false, vertical: true)
+                        } else if failed {
+                            Text(store.savedSearchError ?? session.text("savedSearchWriteError")).foregroundStyle(Brand.coral)
+                        }
                     }
                 }
-                .disabled(!storageAccess.allowsPersistentChanges || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.count > 80 || saving)
             }
             .scrollContentBackground(.hidden)
             .background(Brand.contentCanvas(for: colorScheme))
@@ -1528,12 +1629,22 @@ private struct SaveNamedSearchSheet: View {
                 }
             }
 #endif
-            .navigationTitle(session.text(store.activeSavedSearchID == nil ? "saveSearch" : "updateSearch"))
+            .navigationTitle(saveTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Image(systemName: "xmark") }
                         .accessibilityLabel(session.text("done"))
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        save(updating: store.activeSavedSearchID)
+                    } label: {
+                        Label(saveTitle, systemImage: "checkmark")
+                            .labelStyle(.iconOnly)
+                    }
+                    .disabled(!canSave)
+                    .accessibilityIdentifier("confirm-save-search")
                 }
             }
             .onAppear {
@@ -1554,8 +1665,17 @@ private struct SaveNamedSearchSheet: View {
         }
     }
 
+    private var saveTitle: String {
+        session.text(store.activeSavedSearchID == nil ? "saveSearch" : "updateSearch")
+    }
+
+    private var canSave: Bool {
+        storageAccess.allowsPersistentChanges && !saving &&
+            !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.count <= 80
+    }
+
     private func save(updating id: UUID?) {
-        guard storageAccess.allowsPersistentChanges, !saving else { return }
+        guard canSave else { return }
         saving = true
         Task {
             defer { saving = false }
@@ -1578,7 +1698,7 @@ private struct SaveNamedSearchSheet: View {
 
 /// System controls keep the same interaction, text scaling and accessibility
 /// treatment as the app's other native forms. Opening this screen never prompts.
-private struct OpportunityAlertsSheet: View {
+struct OpportunityAlertsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
@@ -1586,14 +1706,36 @@ private struct OpportunityAlertsSheet: View {
     @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var store: OpportunityStore
 
+    private enum Route: Hashable {
+        case summary
+        case details(Opportunity)
+    }
+    @State private var path: [Route]
+
+    init(opensLatestSummary: Bool = false) {
+        _path = State(initialValue: opensLatestSummary ? [.summary] : [])
+    }
+
+    private var preferencesDisabled: Bool {
+        !storageAccess.allowsPersistentChanges || store.isUpdatingNotificationPreferences
+    }
+
     private var reminderTime: Date {
         Calendar.current.date(from: DateComponents(year: 2001, month: 1, day: 1,
             hour: store.notificationPreferences.hour, minute: store.notificationPreferences.minute)) ?? .now
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Form {
+                if let digest = store.latestNotificationDigest {
+                    Section {
+                        NavigationLink(value: Route.summary) {
+                            digestHeading(digest)
+                        }
+                        .accessibilityIdentifier("latest-event-summary")
+                    } header: { Text(session.text("latestEventSummary")) }
+                }
                 Section {
                     Toggle(session.text("dailyReminder"), isOn: Binding(
                         get: { store.notificationPreferences.dailyEnabled },
@@ -1611,6 +1753,15 @@ private struct OpportunityAlertsSheet: View {
                             }), displayedComponents: .hourAndMinute)
                     }
                 } footer: { Text(session.text("dailyReminderExplanation")) }
+                .disabled(preferencesDisabled)
+                Section {
+                    Toggle(session.text("generalEventAlerts"), isOn: Binding(
+                        get: { store.notificationPreferences.generalEnabled },
+                        set: { enabled in Task { _ = await store.setGeneralEventAlerts(enabled: enabled) } }
+                    ))
+                    .accessibilityIdentifier("general-event-alert-toggle")
+                } footer: { Text(session.text("generalEventAlertExplanation")) }
+                .disabled(preferencesDisabled)
                 Section {
                     if store.savedSearches.isEmpty {
                         Text(session.text("saveFilterForAlerts"))
@@ -1630,6 +1781,13 @@ private struct OpportunityAlertsSheet: View {
                     }
                 } header: { Text(session.text("mySavedSearches")) }
                   footer: { Text(session.text("savedFilterAlertExplanation")) }
+                .disabled(preferencesDisabled)
+                if store.latestNotificationDigest == nil {
+                    Section {
+                        Text(session.text("eventAlertSummaryEmpty"))
+                            .foregroundStyle(.secondary)
+                    } header: { Text(session.text("latestEventSummary")) }
+                }
                 if let message = store.notificationStatusMessage {
                     Section { Text(message).foregroundStyle(Brand.coral).fixedSize(horizontal: false, vertical: true) }
                 }
@@ -1639,9 +1797,14 @@ private struct OpportunityAlertsSheet: View {
                     }
                 }
             }
-            .disabled(!storageAccess.allowsPersistentChanges || store.isUpdatingNotificationPreferences)
             .scrollContentBackground(.hidden)
             .background(Brand.contentCanvas(for: colorScheme))
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .summary: latestSummary
+                case .details(let opportunity): OpportunityDetailView(opportunity: opportunity)
+                }
+            }
             .navigationTitle(session.text("alerts"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1652,5 +1815,76 @@ private struct OpportunityAlertsSheet: View {
                 }
             }
         }
+    }
+
+    private func digestHeading(_ digest: OpportunityAlertDigest) -> some View {
+        VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
+            Text(session.text("eventAlertSummaryCount").replacingOccurrences(
+                of: "{count}", with: digest.totalCount.formatted(.number.locale(Locale(identifier: session.language.localeIdentifier)))
+            ))
+            .font(PortfolioTypography.headline)
+            Text(digest.generatedAt, format: .dateTime.year().month().day().hour().minute())
+                .font(PortfolioTypography.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var latestSummary: some View {
+        List {
+            if let digest = store.latestNotificationDigest {
+                digestHeading(digest)
+                ForEach(digest.entries) { entry in
+                    if let opportunity = store.notificationOpportunity(id: entry.id) {
+                        NavigationLink(value: Route.details(opportunity)) {
+                            eventLabel(entry, opportunity: opportunity)
+                        }
+                        .accessibilityIdentifier("alert-event-" + entry.id)
+                    } else {
+                        eventLabel(entry, opportunity: nil)
+                    }
+                }
+            } else {
+                Text(session.text("eventAlertSummaryEmpty"))
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Brand.contentCanvas(for: colorScheme))
+        .navigationTitle(session.text("latestEventSummary"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func eventLabel(_ entry: OpportunityAlertDigest.Entry, opportunity: Opportunity?) -> some View {
+        let input = ListingTranslationInput(listingID: entry.id, field: "title",
+                                           source: opportunity?.title ?? entry.title,
+                                           sourceHint: opportunity?.description)
+        let hasLocalizedTitle = opportunity.map {
+            !$0.localizedTitle(language: session.language).utf8.elementsEqual($0.title.utf8)
+                || store.preparedText(for: $0, locale: session.language) != nil
+        } ?? false
+        return VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
+            Text(opportunity.map { store.title(for: $0, session: session) } ?? session.translatedText(for: input))
+                .font(PortfolioTypography.headline)
+                .modifier(VisibleListingTranslationDemand(inputs: hasLocalizedTitle ? [] : [input]))
+            if entry.isGeneral {
+                Label(session.text("newFind"), systemImage: "sparkle")
+                    .font(PortfolioTypography.subheadline)
+            }
+            if !entry.filterNames.isEmpty {
+                let names = entry.filterNames.formatted(.list(type: .and).locale(Locale(identifier: session.language.localeIdentifier)))
+                Text(session.text("eventAlertMatchedFilters").replacingOccurrences(of: "{filters}", with: names))
+                    .font(PortfolioTypography.subheadline)
+            }
+            if opportunity == nil {
+                Text(session.text("eventAlertDetailsUnavailable"))
+                    .font(PortfolioTypography.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, AppSpacing.xSmall)
+        .accessibilityElement(children: .combine)
     }
 }

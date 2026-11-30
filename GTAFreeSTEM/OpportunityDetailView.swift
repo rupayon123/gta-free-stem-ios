@@ -78,10 +78,16 @@ struct OpportunityDetailView: View {
 
     private var translationInputs: [ListingTranslationInput] {
         let prepared = store.preparedText(for: opportunity, locale: session.language)
-        var inputs = [translationInput("organization", opportunity.organization), translationInput("city", opportunity.city)]
+        var inputs: [ListingTranslationInput] = []
         if prepared == nil {
-            inputs += [translationInput("title", opportunity.title), translationInput("description", opportunity.description)]
+            if opportunity.localizedTitle(language: session.language).utf8.elementsEqual(opportunity.title.utf8) {
+                inputs.append(translationInput("title", opportunity.title))
+            }
+            if opportunity.localizedDescription(language: session.language).utf8.elementsEqual(opportunity.description.utf8) {
+                inputs.append(translationInput("description", opportunity.description))
+            }
         }
+        inputs += [translationInput("organization", opportunity.organization), translationInput("city", opportunity.city)]
         let notes = opportunity.accessibility.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         inputs += notes.enumerated().map { translationInput("note-\($0.offset)", $0.element) }
         for (index, row) in (opportunity.accessibilitySupport?.evidence ?? []).enumerated() {
@@ -115,6 +121,8 @@ struct OpportunityDetailView: View {
         }
         .navigationTitle(session.text("details"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Brand.canvas(for: colorScheme), for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { ThemeToolbarButton(showLabel: false) } }
         .onAppear {
             if !translationCancelled { session.setTranslationDemand(owner: translationOwner, inputs: translationInputs, priority: 100) }
@@ -234,10 +242,19 @@ struct OpportunityDetailView: View {
                             .font(PortfolioTypography.caption)
                             .accessibilityIdentifier("support-last-checked")
                             if let url = ExternalOpportunityURL.make(from: row.sourceUrl) {
-                                Link(session.text("source"), destination: url)
+                                Link(destination: url) {
+                                    Text(session.text("source"))
+                                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .accessibilityIdentifier("support-evidence-source-\(index)")
                             }
                             if let raw = row.requestUrl, let url = ExternalOpportunityURL.make(from: raw) {
-                                Link(session.text("supportRequestProcess"), destination: url)
+                                Link(destination: url) {
+                                    Text(session.text("supportRequestProcess"))
+                                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -246,6 +263,7 @@ struct OpportunityDetailView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("provider-support-details")
         }
     }
@@ -384,7 +402,23 @@ struct OpportunityDetailView: View {
             if opportunity.coopEligible {
                 DetailFact(title: session.text("pathway"), value: session.text("coop"), icon: "briefcase")
             }
-            DetailFact(title: session.text("source"), value: opportunity.sourceUrl, icon: "link")
+            if let url = ExternalOpportunityURL.make(from: opportunity.sourceUrl) {
+                Link(destination: url) {
+                    Label {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(session.text("source")).font(PortfolioTypography.caption.weight(.semibold))
+                            Text(url.host ?? session.organization(for: opportunity)).font(PortfolioTypography.subheadline)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "arrow.up.right.square")
+                    }
+                    .foregroundStyle(Brand.actionFill(for: colorScheme))
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("opportunity-source-link")
+            }
         }
     }
 
@@ -432,6 +466,7 @@ struct OpportunityDetailView: View {
             }
             .buttonStyle(StoryButtonStyle(kind: .quiet))
             .disabled(!storageAccess.allowsPersistentChanges)
+            .accessibilityIdentifier("opportunity-save")
             .accessibilityHint(
                 session.text(
                     storageAccess.allowsPersistentChanges

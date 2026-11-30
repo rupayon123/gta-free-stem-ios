@@ -26,6 +26,24 @@ private func bundledSnapshotTestNow() throws -> Date {
 }
 
 final class APIClientTests: XCTestCase {
+    @MainActor
+    func testNotificationTapRetainsLatestSummaryUntilHandled() throws {
+        let router = OpportunityAlertRouter()
+        XCTAssertTrue(OpportunityAlertRouter.handles("new-opportunities-20261129"))
+        XCTAssertTrue(OpportunityAlertRouter.handles(SystemOpportunityNotificationScheduler.dailyIdentifier))
+        XCTAssertFalse(OpportunityAlertRouter.handles("other-notification"))
+        router.open()
+        let settings = try XCTUnwrap(router.pendingRequest)
+        XCTAssertFalse(settings.opensLatestSummary)
+        router.open(latestSummary: true)
+        let notification = try XCTUnwrap(router.pendingRequest)
+        router.consume(settings)
+        XCTAssertEqual(router.pendingRequest, notification)
+        XCTAssertTrue(notification.opensLatestSummary)
+        router.consume(notification)
+        XCTAssertNil(router.pendingRequest)
+    }
+
     private func supportProof(category: String = "sensory-friendly", status: String = "provided",
                               scope: String = "activity", checkedAt: String = "2026-11-10T06:33:20.000Z",
                               reviewStatus: String = "approved") -> [String: Any] {
@@ -2567,6 +2585,105 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(SessionStore.detectTranslationSource(input), "fr")
     }
 
+    @MainActor
+    func testMarkhamMixedTitleAndBodyKeepEnglishAndRequestTraditionalChinese() async throws {
+        let url = try XCTUnwrap(AppResources.url(forResource: "opportunities", withExtension: "json"))
+        let feed = try JSONDecoder().decode(OpportunityListResponse.self, from: Data(contentsOf: url))
+        let item = try XCTUnwrap(feed.data.first { $0.id == "markham-rss-6aeffe149d27a000455676ab" })
+        let session = SessionStore(defaults: UserDefaults(suiteName: "MarkhamMixed.\(UUID().uuidString)")!, preferredLanguages: ["en"])
+        let owner = UUID()
+        for (field, source, marker) in [("title", item.title, "智能"), ("description", item.description, "想利用")] {
+            let boundary = try XCTUnwrap(source.range(of: marker)?.lowerBound)
+            let input = ListingTranslationInput(listingID: item.id, field: field, source: source, sourceHint: item.description)
+            session.setTranslationDemand(owner: owner, inputs: [input])
+            let ready = await session.prepareTranslationDetections()
+            XCTAssertTrue(ready)
+            let batch = try XCTUnwrap(session.nextTranslationBatch(allowSynchronousDetection: false))
+            XCTAssertEqual(batch.target, "en")
+            XCTAssertEqual(batch.sourceLanguage, "zh-Hant")
+            XCTAssertEqual(batch.demandedInputs, [input])
+            XCTAssertEqual(batch.inputs.map(\.source), [String(source[boundary...])])
+            XCTAssertTrue(session.isTranslationBatchDemanded(batch))
+
+            let plan = try XCTUnwrap(ListingTranslationPlan.make(batch.inputs))
+            let responses = plan.requests.map { ListingTranslationPlan.Result(id: $0.id, source: $0.source, target: "Test translation") }
+            let results = plan.assemble(Array(responses.reversed()))
+            let translated = try XCTUnwrap(results["0"])
+            session.finishTranslationBatch(batch, results: results)
+            XCTAssertEqual(session.translationState(for: input), .translated)
+            XCTAssertTrue(session.translatedText(for: input).utf8.elementsEqual((source[..<boundary] + translated).utf8))
+        }
+    }
+
+    @MainActor
+    func testMixedFieldPublishesOnlyAfterAllSourceLanguagesSucceed() throws {
+        let session = SessionStore(defaults: UserDefaults(suiteName: "MixedAtomic.\(UUID().uuidString)")!, preferredLanguages: ["fr"])
+        let input = ListingTranslationInput(listingID: "mixed", field: "title",
+            source: "Learn to find places and use public transit. 學習使用智能手機地圖規劃交通路線。")
+        let owner = UUID()
+        session.setTranslationDemand(owner: owner, inputs: [input])
+        let first = try XCTUnwrap(session.nextTranslationBatch())
+        XCTAssertEqual(first.sourceLanguage, "en")
+        session.finishTranslationBatch(first, results: ["0": "Première partie. "])
+        XCTAssertEqual(session.translatedText(for: input), input.source)
+        XCTAssertEqual(session.translationState(for: input), .waiting)
+        let second = try XCTUnwrap(session.nextTranslationBatch())
+        XCTAssertEqual(second.sourceLanguage, "zh-Hant")
+        session.finishTranslationBatch(second, results: [:], failure: .unavailable)
+        XCTAssertEqual(session.translationState(for: input), .unavailable)
+        XCTAssertEqual(session.translatedText(for: input), input.source)
+
+        session.retryTranslations()
+        let retry = try XCTUnwrap(session.nextTranslationBatch())
+        session.finishTranslationBatch(retry, results: ["0": "Première partie. "])
+        let last = try XCTUnwrap(session.nextTranslationBatch())
+        session.finishTranslationBatch(last, results: ["0": "Dernière partie."])
+        XCTAssertEqual(session.translatedText(for: input), "Première partie. Dernière partie.")
+
+        session.preferredLanguageCode = "es"
+        let oldTarget = try XCTUnwrap(session.nextTranslationBatch())
+        session.finishTranslationBatch(oldTarget, results: ["0": "Primero. "])
+        let stale = try XCTUnwrap(session.nextTranslationBatch())
+        session.removeTranslationDemand(owner: owner)
+        XCTAssertFalse(session.isTranslationBatchDemanded(stale))
+        session.abandonTranslationBatch(stale)
+        session.setTranslationDemand(owner: owner, inputs: [input])
+        let replacement = try XCTUnwrap(session.nextTranslationBatch())
+        XCTAssertEqual(replacement.sourceLanguage, "en")
+        session.preferredLanguageCode = "en"
+        session.finishTranslationBatch(replacement, results: ["0": "stale"])
+        XCTAssertEqual(session.translatedText(for: input), input.source)
+    }
+
+    @MainActor
+    func testLongSingleLanguageDescriptionStillTranslatesAfterBoundedDetection() async throws {
+        let session = SessionStore(defaults: UserDefaults(suiteName: "LongSingle.\(UUID().uuidString)")!, preferredLanguages: ["fr"])
+        let owner = UUID()
+        let source = (1...105).map { "Explore science with your family at library number \($0). " }.joined()
+        let input = ListingTranslationInput(listingID: "long", field: "description", source: source)
+        session.setTranslationDemand(owner: owner, inputs: [input])
+        let prepared = await session.prepareTranslationDetections()
+        XCTAssertTrue(prepared)
+        let batch = try XCTUnwrap(session.nextTranslationBatch(allowSynchronousDetection: false))
+        XCTAssertEqual(batch.inputs, [input])
+        XCTAssertEqual(batch.sourceLanguage, "en")
+        let plan = try XCTUnwrap(ListingTranslationPlan.make(batch.inputs))
+        XCTAssertTrue(plan.requests.count <= 64)
+        XCTAssertTrue(plan.requests.allSatisfy { $0.source.utf8.count <= 512 })
+        XCTAssertTrue(plan.fields[0].map(\.source).joined().utf8.elementsEqual(source.utf8))
+        session.finishTranslationBatch(batch, results: plan.assemble(plan.requests.map {
+            .init(id: $0.id, source: $0.source, target: "Traduction")
+        }))
+        XCTAssertEqual(session.translationState(for: input), .translated)
+
+        let mixed = ListingTranslationInput(listingID: "long", field: "description",
+            source: "學習使用智能手機地圖規劃交通路線。 " + source)
+        session.setTranslationDemand(owner: owner, inputs: [mixed])
+        XCTAssertNil(session.nextTranslationBatch())
+        XCTAssertEqual(session.translationState(for: mixed), .unavailable)
+        XCTAssertEqual(session.translatedText(for: mixed), mixed.source)
+    }
+
     func testTranslationResponseLanguageMustMatchRequestedTarget() {
         XCTAssertTrue(SessionStore.acceptsTranslationTarget(requested: "yue-Hant", returned: "zh-HK"))
         XCTAssertTrue(SessionStore.acceptsTranslationTarget(requested: "yue-Hant", returned: "yue"))
@@ -3467,6 +3584,148 @@ final class APIClientTests: XCTestCase {
         XCTAssertFalse(LocalOpportunitySnapshot.isHighSchoolPathwayEligible(boundaryRecords[3]))
     }
 
+    @MainActor
+    func testReviewedSupplementIsSearchableOfflineWithoutReplacingLibraryRows() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-26T18:00:00Z"))
+        let original = try LocalOpportunitySnapshot.loadFull(now: now)
+        let reviewed = ReviewedOpportunitySupplement.bundled
+        XCTAssertEqual(reviewed.count, 16)
+        let defaults = makeIsolatedDefaults()
+        let store = OpportunityStore(api: APIClient(), defaults: defaults, reviewedSupplement: reviewed, now: { now })
+        let ready = await store.prepareInitialSnapshot(cache: nil)
+        XCTAssertTrue(ready)
+        XCTAssertEqual(Set(store.reviewedOrganizations), Set(reviewed.map(\.organization)))
+        let expected = LocalOpportunitySnapshot.filter(original.data, query: "", mode: .all,
+                                                       filters: OpportunityFilters(), now: now).map(\.id)
+        let newIDs = Set(reviewed.map(\.id))
+        XCTAssertEqual(store.opportunities.count, expected.count + 16)
+        XCTAssertEqual(store.opportunities.map(\.id).filter { !newIDs.contains($0) }, expected)
+
+        store.query = "Royal Ontario Museum"
+        await store.previewCurrentFilters()
+        XCTAssertTrue(store.opportunities.contains { $0.id == "reviewed-rom-third-tuesday-2026-12-15" })
+
+        store.query = "UHN"
+        store.mode = .highSchool
+        await store.previewCurrentFilters()
+        XCTAssertEqual(Set(store.opportunities.filter { newIDs.contains($0.id) }.map(\.organization)), ["University Health Network STEM Pathways"])
+        XCTAssertEqual(store.opportunities.filter { newIDs.contains($0.id) }.count, 3)
+        XCTAssertTrue(store.opportunities.filter { newIDs.contains($0.id) }.allSatisfy(\.virtual))
+        store.mode = .all
+        store.filters.age = "4"
+        await store.previewCurrentFilters()
+        XCTAssertFalse(store.opportunities.contains { newIDs.contains($0.id) })
+
+        store.beginNewSearch()
+        store.filters.region = "Halton"
+        store.query = "BioTroopers"
+        await store.previewCurrentFilters()
+        XCTAssertEqual(store.opportunities.map(\.id), ["reviewed-biotroopers-open-lab-2026-12-06", "reviewed-biotroopers-open-lab-2027-02-21"])
+        store.filters.programSource = .librariesOnly
+        await store.previewCurrentFilters()
+        XCTAssertTrue(store.opportunities.isEmpty)
+        store.filters.programSource = .beyondLibraries
+        await store.previewCurrentFilters()
+        XCTAssertEqual(store.opportunities.map(\.id), ["reviewed-biotroopers-open-lab-2026-12-06", "reviewed-biotroopers-open-lab-2027-02-21"])
+
+        let container = try ModelContainer(for: SavedHuntRecord.self, OpportunityCacheRecord.self,
+                                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        await store.applyBrowseSelection(cache: container.mainContext)
+        let resumed = OpportunityStore(api: APIClient(), defaults: defaults, now: { now })
+        await resumed.restoreLastHuntIfNeeded(in: container.mainContext)
+        XCTAssertEqual(resumed.filters.programSource, .beyondLibraries)
+        XCTAssertEqual(resumed.filters.region, "Halton")
+
+        let scopes = OpportunityFilters(programSource: .librariesOnly)
+        let encoded = try JSONEncoder().encode(scopes)
+        XCTAssertEqual(try JSONDecoder().decode(OpportunityFilters.self, from: encoded), scopes)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacy.removeValue(forKey: "programSource")
+        let legacyBytes = try JSONSerialization.data(withJSONObject: legacy)
+        XCTAssertEqual(try JSONDecoder().decode(OpportunityFilters.self, from: legacyBytes).programSource, .all)
+        store.resetFilters()
+        XCTAssertEqual(store.filters.programSource, .all)
+
+        let winter = "reviewed-trca-meadoway-winter-birding-2026-12-12"
+        store.query = "winter birding"
+        store.filters.age = "5"
+        await store.previewCurrentFilters()
+        XCTAssertFalse(store.opportunities.contains { $0.id == winter })
+        store.filters.age = "6"
+        await store.previewCurrentFilters()
+        XCTAssertTrue(store.opportunities.contains { $0.id == winter })
+        print("GTA_CATALOGUE_AUDIT bundledRaw=\(original.data.count) bundledVisible=\(expected.count) reviewed=16 combined=\(expected.count + 16)")
+    }
+
+    func testProgramSourceUsesVerifiedPublisherAndKeepsUnclassifiedRowsInAll() {
+        let library = "https://tpl.bibliocommons.com/events/example"
+        let partner = "https://calendar.trca.ca/event/hosted-in-a-library/"
+        let unknown = "https://example.com/library-program"
+        XCTAssertTrue(OpportunityProgramSource.librariesOnly.includes(sourceURL: library))
+        XCTAssertFalse(OpportunityProgramSource.beyondLibraries.includes(sourceURL: library))
+        XCTAssertTrue(OpportunityProgramSource.beyondLibraries.includes(sourceURL: partner))
+        XCTAssertFalse(OpportunityProgramSource.librariesOnly.includes(sourceURL: partner))
+        XCTAssertTrue(OpportunityProgramSource.all.includes(sourceURL: unknown))
+        XCTAssertFalse(OpportunityProgramSource.librariesOnly.includes(sourceURL: unknown))
+        XCTAssertFalse(OpportunityProgramSource.beyondLibraries.includes(sourceURL: unknown))
+        XCTAssertFalse(OpportunityProgramSource.librariesOnly.includes(sourceURL: "https://tpl.bibliocommons.com.example.com/events/example"))
+    }
+
+    func testReviewedSupplementRespectsPublishedRestrictionsDuplicatesAndExpiry() throws {
+        let reviewed = ReviewedOpportunitySupplement.bundled
+        let rom = try XCTUnwrap(reviewed.first { $0.organization == "Royal Ontario Museum" })
+        let sample = try XCTUnwrap(reviewed.first { $0.organization == "BioTroopers" })
+        let feed = OpportunityListResponse(data: [rom], meta: nil,
+                                           contentRights: .init(termsVerifiedAt: "2026-11-26", sources: [], restrictedOpportunityIDs: [sample.id]))
+        let admitted = ReviewedOpportunitySupplement.additions(reviewed, to: feed)
+        XCTAssertEqual(admitted.count, 13)
+        XCTAssertFalse(admitted.contains { $0.id == rom.id || $0.id == sample.id })
+        let later = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-16T17:00:00Z"))
+        let matches = LocalOpportunitySnapshot.filter(admitted, query: "", mode: .all, filters: OpportunityFilters(), now: later)
+        XCTAssertEqual(Set(matches.map(\.id)), [
+            "reviewed-uhn-neuroscience-2027-01-13", "reviewed-uoft-blueprint-2027",
+            "reviewed-brampton-seedy-saturday-2027-03-13", "reviewed-downsview-world-water-day-2027-03-21",
+            "reviewed-biotroopers-open-lab-2027-02-21", "reviewed-richmond-hill-makerspace-2027-03-08",
+            "reviewed-first-robotics-durham-2027-03-12"
+        ])
+        let criteria = NamedSearchCriteria(query: "UHN", mode: .all, filters: OpportunityFilters(programSource: .beyondLibraries))
+        XCTAssertEqual(NamedSearchMatching.ids(for: criteria, in: feed, supplemental: admitted, language: .en, now: later),
+                       ["reviewed-uhn-neuroscience-2027-01-13"])
+    }
+
+    func testReviewedPeelSearchAndMapShareProgramSourceScope() throws {
+        let date = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-02-10T17:00:00Z"))
+        let rows = ReviewedOpportunitySupplement.bundled
+        let expectedID = "reviewed-brampton-seedy-saturday-2027-03-13"
+        for source in OpportunityProgramSource.allCases {
+            var filters = OpportunityFilters(programSource: source)
+            filters.region = "Peel"
+            let results = LocalOpportunitySnapshot.filter(rows, query: "pollinators", mode: .all,
+                                                           filters: filters, now: date)
+            let expected = source == .librariesOnly ? [] : [expectedID]
+            XCTAssertEqual(results.map(\.id), expected)
+            XCTAssertEqual(OpportunityMapProjection.pins(from: results).map(\.id), expected)
+        }
+
+        let reviewedPins = OpportunityMapProjection.pins(from: rows)
+        XCTAssertTrue(reviewedPins.contains { $0.id == "reviewed-rom-third-tuesday-2027-03-23" })
+        XCTAssertFalse(reviewedPins.contains { $0.virtual })
+    }
+
+    func testReviewedTopicFiltersFindTheMakerspaceAndRoboticsEvents() throws {
+        let date = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-02-10T17:00:00Z"))
+        let rows = ReviewedOpportunitySupplement.bundled
+        let cases = [
+            ("York", "Makerspace & Fabrication", "reviewed-richmond-hill-makerspace-2027-03-08"),
+            ("Durham", "Coding & Robotics", "reviewed-first-robotics-durham-2027-03-12")
+        ]
+        for (region, category, id) in cases {
+            let filters = OpportunityFilters(region: region, category: category, programSource: .beyondLibraries)
+            let results = LocalOpportunitySnapshot.filter(rows, query: "", mode: .all, filters: filters, now: date)
+            XCTAssertEqual(results.map(\.id), [id])
+        }
+    }
+
     func testExactBundledFeedPromotesOnlySourceBackedCurrentPathwayInventory() throws {
         let bundled = try LocalOpportunitySnapshot.loadFull()
         let currentFeedMoment = try bundledSnapshotTestNow()
@@ -3986,8 +4245,14 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(OpportunityDetailView.cityAndRegion("Markham", "York Region"), "Markham, York Region")
         let source = try String(contentsOf: testRepositoryRoot.appendingPathComponent("GTAFreeSTEM/OpportunityDetailView.swift"))
         XCTAssertFalse(source.contains("opportunity.language.map"), "Producer language defaults are not evidence of provider delivery languages")
-        XCTAssertTrue(source.contains("OnDeviceListingDescription(source: opportunity.description"), "The translation view must receive the original listing text")
-        XCTAssertTrue(source.contains("return source"), "The original text must remain available")
+        XCTAssertTrue(
+            source.contains(#"translationInput("description", opportunity.description)"#),
+            "Translation demand must use the original listing description"
+        )
+        XCTAssertTrue(
+            source.contains("showOriginalDescription ? opportunity.description"),
+            "The original-text action must display the provider's full description"
+        )
     }
 
     @MainActor
@@ -4776,6 +5041,213 @@ final class OpportunityStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testGeneralAndOverlappingSavedAlertsDeliverOneNamedDigestOutsideBrowse() async throws {
+        let suite = "FullFeedEventAlerts.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date()
+        let start = ISO8601DateFormatter().string(from: now.addingTimeInterval(86_400))
+        let url = URL(string: "https://named.example/full-feed-alerts.json")!
+        let session = makeURLSessionForStub()
+        let delivery = NewMatchNotificationDeliveryStub(outcomes: [false, true, true])
+        let scheduler = OpportunityNotificationSchedulerStub()
+        func launch(at date: Date) -> OpportunityStore {
+            let client = APIClient(feedURL: url, fallbackFeedURLs: [], session: session, now: { date })
+            return OpportunityStore(api: client, defaults: defaults, notificationDelivery: delivery,
+                                    notificationScheduler: scheduler, now: { date })
+        }
+        func event(_ id: String, _ title: String, age: Int) -> Opportunity {
+            opportunity(id: id, title: title, organization: "Library", category: "STEM",
+                        city: "Toronto", ageMin: age, ageMax: age, startDate: start)
+        }
+        func publish(_ rows: [Opportunity], secondsBeforeNow: Double) {
+            let data = Data(makeOpportunitiesJSON(rows, lastUpdated: now.addingTimeInterval(-secondsBeforeNow)).utf8)
+            URLProtocolStub.register(responseFor: url, statusCode: 200, body: data)
+        }
+
+        let store = launch(at: now)
+        XCTAssertFalse(store.notificationPreferences.generalEnabled)
+        let enabled = await store.setGeneralEventAlerts(enabled: true)
+        XCTAssertTrue(enabled)
+        let baseline = event("existing", "Existing event", age: 13)
+        publish([baseline], secondsBeforeNow: 60)
+        await store.refresh(notifyOnNewMatches: true, force: true)
+        let initialAttempts = await delivery.deliveryCount()
+        XCTAssertEqual(initialAttempts, 0)
+        XCTAssertNil(store.latestNotificationDigest)
+
+        store.filters.age = "13"
+        let savedAge = await store.saveNamedSearch(name: "Family interests")
+        XCTAssertTrue(savedAge)
+        let ageID = try XCTUnwrap(store.activeSavedSearchID)
+        let enabledAge = await store.setSavedFilterAlerts(ageID, enabled: true)
+        XCTAssertTrue(enabledAge)
+        store.filters.age = ""
+        store.query = "Circuit"
+        let savedQuery = await store.saveNamedSearch(name: "Circuit fans")
+        XCTAssertTrue(savedQuery)
+        let queryID = try XCTUnwrap(store.activeSavedSearchID)
+        let enabledQuery = await store.setSavedFilterAlerts(queryID, enabled: true)
+        XCTAssertTrue(enabledQuery)
+        store.query = "no matching public event"
+
+        let overlap = event("shared", "Circuit workshop", age: 13)
+        let generalOnly = event("general", "Nature walk", age: 7)
+        publish([baseline, overlap, generalOnly], secondsBeforeNow: 30)
+        await store.refresh(notifyOnNewMatches: true, force: true)
+        XCTAssertTrue(store.opportunities.isEmpty)
+        let failedAttempts = await delivery.deliveryCount()
+        XCTAssertEqual(failedAttempts, 1)
+        XCTAssertNil(store.latestNotificationDigest)
+        XCTAssertNil(defaults.object(forKey: "lastNewOpportunityNotificationAt"))
+
+        // Retry the exact publication after a restart. Both filters and general alerts
+        // match “shared”, which must appear once, with both private labels in the app.
+        let retry = launch(at: now)
+        retry.query = store.query
+        await retry.refresh(notifyOnNewMatches: true, force: true)
+        let acceptedAttempts = await delivery.deliveryCount()
+        XCTAssertEqual(acceptedAttempts, 2)
+        let requestIDs = await delivery.identifiers()
+        XCTAssertEqual(requestIDs.count, 2)
+        XCTAssertEqual(Set(requestIDs).count, 1, "Retry the same system notification after relaunch")
+        let bodies = await delivery.bodies()
+        let body = try XCTUnwrap(bodies.last)
+        XCTAssertTrue(body.contains(overlap.title) && body.contains(generalOnly.title))
+        XCTAssertFalse(body.contains("Family interests") || body.contains("Circuit fans"))
+        let digest = try XCTUnwrap(retry.latestNotificationDigest)
+        XCTAssertEqual(digest.totalCount, 2)
+        XCTAssertEqual(digest.entries.count, 2)
+        let shared = try XCTUnwrap(digest.entries.first { $0.id == overlap.id })
+        XCTAssertEqual(shared.title, overlap.title)
+        XCTAssertTrue(shared.isGeneral)
+        XCTAssertEqual(Set(shared.filterNames), ["Family interests", "Circuit fans"])
+        let general = try XCTUnwrap(digest.entries.first { $0.id == generalOnly.id })
+        XCTAssertEqual(general.title, generalOnly.title)
+        XCTAssertTrue(general.isGeneral)
+        XCTAssertTrue(general.filterNames.isEmpty)
+        XCTAssertEqual(retry.notificationOpportunity(id: overlap.id)?.title, overlap.title)
+        XCTAssertNil(retry.notificationOpportunity(id: "missing"))
+
+        // Advance past the ordinary throttle so repeat suppression proves persistence.
+        let restored = launch(at: now.addingTimeInterval(7_200))
+        XCTAssertTrue(restored.notificationPreferences.generalEnabled)
+        XCTAssertEqual(restored.latestNotificationDigest?.totalCount, 2)
+        await restored.refresh(notifyOnNewMatches: true, force: true)
+        let totalAttempts = await delivery.deliveryCount()
+        XCTAssertEqual(totalAttempts, 2)
+    }
+
+    @MainActor
+    func testFullGeneralDigestIncludesLateSavedMatchAndDefersRemainingEvents() async throws {
+        let suite = "EventAlertBatchLimit.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date()
+        let start = ISO8601DateFormatter().string(from: now.addingTimeInterval(86_400))
+        let url = URL(string: "https://named.example/many-events.json")!
+        let session = makeURLSessionForStub()
+        let delivery = NewMatchNotificationDeliveryStub(outcomes: [true, true])
+        func launch(at date: Date) -> OpportunityStore {
+            let client = APIClient(feedURL: url, fallbackFeedURLs: [], session: session, now: { date })
+            return OpportunityStore(api: client, defaults: defaults, notificationDelivery: delivery,
+                                    notificationScheduler: OpportunityNotificationSchedulerStub(), now: { date })
+        }
+        func event(_ id: String, _ title: String) -> Opportunity {
+            opportunity(id: id, title: title, organization: "Library", category: "STEM",
+                        city: "Toronto", startDate: start)
+        }
+        let store = launch(at: now)
+        let enabled = await store.setGeneralEventAlerts(enabled: true)
+        XCTAssertTrue(enabled)
+        let baseline = event("existing", "Existing workshop")
+        URLProtocolStub.register(responseFor: url, statusCode: 200,
+            body: Data(makeOpportunitiesJSON([baseline], lastUpdated: now.addingTimeInterval(-60)).utf8))
+        await store.refresh(notifyOnNewMatches: true, force: true)
+        store.query = "Printmaking"
+        let saved = await store.saveNamedSearch(name: "Printmaking group")
+        XCTAssertTrue(saved)
+        let savedID = try XCTUnwrap(store.activeSavedSearchID)
+        let subscribed = await store.setSavedFilterAlerts(savedID, enabled: true)
+        XCTAssertTrue(subscribed)
+        let general = (0..<36).map { event("general-\($0)", "Library talk \($0)") }
+        let named = event("saved-last", "Printmaking lab")
+        let added = general + [named]
+        URLProtocolStub.register(responseFor: url, statusCode: 200,
+            body: Data(makeOpportunitiesJSON([baseline] + added, lastUpdated: now.addingTimeInterval(-30)).utf8))
+
+        await store.refresh(notifyOnNewMatches: true, force: true)
+        let first = try XCTUnwrap(store.latestNotificationDigest)
+        XCTAssertEqual(first.totalCount, 32)
+        XCTAssertEqual(first.entries.first { $0.id == named.id }?.filterNames, ["Printmaking group"])
+        let firstIDs = Set(first.entries.map(\.id))
+        let later = launch(at: now.addingTimeInterval(7_200))
+        await later.refresh(notifyOnNewMatches: true, force: true)
+        let second = try XCTUnwrap(later.latestNotificationDigest)
+        let secondIDs = Set(second.entries.map(\.id))
+        XCTAssertEqual(second.totalCount, 5)
+        XCTAssertTrue(firstIDs.isDisjoint(with: secondIDs))
+        XCTAssertEqual(firstIDs.union(secondIDs), Set(added.map(\.id)))
+        let attempts = await delivery.deliveryCount()
+        XCTAssertEqual(attempts, 2)
+    }
+
+    @MainActor
+    func testDeniedGeneralAlertsAndPartialOrOfflineRefreshPreserveDeliveryState() async throws {
+        let suite = "EventAlertFailureStates.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date()
+        let url = URL(string: "https://named.example/partial-events.json")!
+        let client = APIClient(feedURL: url, fallbackFeedURLs: [], session: makeURLSessionForStub(), now: { now })
+        let delivery = NewMatchNotificationDeliveryStub(outcomes: [true])
+        let scheduler = OpportunityNotificationSchedulerStub(permission: false)
+        func launch() -> OpportunityStore {
+            OpportunityStore(api: client, defaults: defaults, notificationDelivery: delivery,
+                             notificationScheduler: scheduler, now: { now })
+        }
+        let store = launch()
+        let denied = await store.setGeneralEventAlerts(enabled: true)
+        XCTAssertFalse(denied)
+        XCTAssertFalse(store.notificationPreferences.generalEnabled)
+        XCTAssertFalse(launch().notificationPreferences.generalEnabled)
+        await scheduler.configure(permission: true, scheduleAccepted: true)
+        let enabled = await store.setGeneralEventAlerts(enabled: true)
+        XCTAssertTrue(enabled)
+        let start = ISO8601DateFormatter().string(from: now.addingTimeInterval(86_400))
+        let old = opportunity(id: "old", title: "Existing workshop", organization: "Library", category: "STEM",
+                              city: "Toronto", startDate: start)
+        let added = opportunity(id: "added", title: "Added workshop", organization: "Library", category: "STEM",
+                                city: "Toronto", startDate: start)
+        URLProtocolStub.register(responseFor: url, statusCode: 200,
+            body: Data(makeOpportunitiesJSON([old], lastUpdated: now.addingTimeInterval(-60)).utf8))
+        await store.refresh(notifyOnNewMatches: true, force: true)
+        let baselinePreferences = store.notificationPreferences
+        let complete = Data(makeOpportunitiesJSON([old, added], lastUpdated: now.addingTimeInterval(-30)).utf8)
+        var partial = try XCTUnwrap(JSONSerialization.jsonObject(with: complete) as? [String: Any])
+        partial["count"] = 3 // Only two of three publisher-declared records were received.
+        URLProtocolStub.register(responseFor: url, statusCode: 200, body: try JSONSerialization.data(withJSONObject: partial))
+        await store.refresh(notifyOnNewMatches: true, force: true)
+        XCTAssertEqual(store.notificationPreferences, baselinePreferences)
+        XCTAssertNil(store.latestNotificationDigest)
+        URLProtocolStub.register(responseFor: url, errorCode: .notConnectedToInternet)
+        await store.refresh(notifyOnNewMatches: true, force: true)
+        let silentAttempts = await delivery.deliveryCount()
+        XCTAssertEqual(silentAttempts, 0)
+        XCTAssertEqual(store.notificationPreferences, baselinePreferences)
+        XCTAssertNil(defaults.object(forKey: "lastNewOpportunityNotificationAt"))
+
+        let restored = launch()
+        XCTAssertEqual(restored.notificationPreferences, baselinePreferences)
+        XCTAssertNil(restored.latestNotificationDigest)
+        URLProtocolStub.register(responseFor: url, statusCode: 200, body: complete)
+        await restored.refresh(notifyOnNewMatches: true, force: true)
+        let acceptedAttempts = await delivery.deliveryCount()
+        XCTAssertEqual(acceptedAttempts, 1)
+        XCTAssertEqual(restored.latestNotificationDigest?.entries.map(\.id), [added.id])
+    }
+
+    @MainActor
     func testSavedFilterAlertsMatchIndependentlyRetryAndDeduplicateAcrossRelaunch() async throws {
         let suite = "SavedFilterAlerts.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -4821,7 +5293,9 @@ final class OpportunityStoreTests: XCTestCase {
         XCTAssertNotNil(defaults.object(forKey: "lastNewOpportunityNotificationAt"))
         XCTAssertTrue(store.notificationPreferences.filters[first.uuidString]!.acknowledgedIDs.contains("C"))
         let bodies = await delivery.bodies()
-        XCTAssertTrue(bodies.allSatisfy { $0.contains("1") && !$0.contains("Private") && !$0.contains("Other child") })
+        XCTAssertTrue(bodies.allSatisfy { body in
+            body.contains("1") && ["Private", "Other child", "Robotics", "Toronto"].allSatisfy { !body.contains($0) }
+        })
         let restored = OpportunityStore(api: client, defaults: defaults, notificationDelivery: delivery,
                                         notificationScheduler: scheduler, now: { now })
         XCTAssertTrue(restored.savedFilterAlertsEnabled(first))
@@ -5698,9 +6172,13 @@ final class OpportunityStoreTests: XCTestCase {
         await store.previewCurrentFilters()
         XCTAssertEqual(store.activeSavedSearchID, saved[1].id, "Manual modifications keep the preset available for explicit Update")
         XCTAssertEqual(store.opportunities.map(\.id), ["Toronto"])
-        store.clearActiveSavedSearch()
-        store.filters = OpportunityFilters()
-        await store.previewCurrentFilters()
+        store.beginNewSearch()
+        store.query = "robotics"
+        let context = try makeInMemoryContext()
+        await store.applyBrowseSelection(cache: context)
+        let resumedStore = OpportunityStore(api: APIClient(), defaults: defaults, now: { now })
+        await resumedStore.restoreLastHuntIfNeeded(in: context)
+        XCTAssertEqual(resumedStore.query, "robotics")
         XCTAssertNil(store.activeSavedSearchID)
         XCTAssertEqual(Set(store.opportunities.map(\.id)), Set(rows.map(\.id)))
         XCTAssertEqual(store.savedSearches, saved)
@@ -6626,7 +7104,8 @@ final class OpportunityStoreTests: XCTestCase {
         ageMax: Int? = 18,
         volunteerHoursEligible: Bool = false,
         coopEligible: Bool = false,
-        tags: [String] = []
+        tags: [String] = [],
+        startDate: String? = nil
     ) -> Opportunity {
         Opportunity(
             id: id,
@@ -6640,7 +7119,7 @@ final class OpportunityStoreTests: XCTestCase {
             address: address,
             latitude: nil,
             longitude: nil,
-            startDate: nil,
+            startDate: startDate,
             endDate: nil,
             deadline: nil,
             ageMin: ageMin,
@@ -6665,7 +7144,9 @@ private actor NewMatchNotificationDeliveryStub: NewMatchNotificationDelivering {
     private var outcomes: [Bool]
     private var deliveredCount = 0
     private var deliveredBodies: [String] = []
+    private var requestIDs: [String] = []
     func bodies() -> [String] { deliveredBodies }
+    func identifiers() -> [String] { requestIDs }
 
     init(outcomes: [Bool]) {
         self.outcomes = outcomes
@@ -6676,6 +7157,11 @@ private actor NewMatchNotificationDeliveryStub: NewMatchNotificationDelivering {
         deliveredBodies.append(body)
         guard !outcomes.isEmpty else { return false }
         return outcomes.removeFirst()
+    }
+
+    func deliverNewMatchNotification(identifier: String, title: String, body: String) async -> Bool {
+        requestIDs.append(identifier)
+        return await deliverNewMatchNotification(title: title, body: body)
     }
 
     func deliveryCount() -> Int {
