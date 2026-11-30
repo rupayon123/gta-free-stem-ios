@@ -1,0 +1,74 @@
+name: Hosted iPhone overhaul QA
+
+on:
+  push:
+    branches: ['qa/ios-overhaul/*']
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.event.repository.visibility == 'public' && github.event.deleted == false
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [large, accessibility-extra-extra-extra-large]
+        appearance: [light, dark]
+        include:
+          - size: units
+            appearance: light
+    name: ${{ matrix.size }} / ${{ matrix.appearance }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      TEXT_SIZE: ${{ matrix.size }}
+      APPEARANCE: ${{ matrix.appearance }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the app matches the commit named in the QA branch
+        run: |
+          set -euo pipefail
+          app_sha=${GITHUB_REF_NAME#qa/ios-overhaul/}
+          [[ "$app_sha" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$app_sha" HEAD
+          git diff --exit-code "$app_sha" HEAD -- . \
+            ':!.github/workflows/ios-overhaul-hosted.yml' ':!.github/scripts/run-overhaul-qa.sh' \
+            ':!docs/scripts/ios-qa-screenshots.py' ':!docs/scripts/verify-hosted-test-results.py' \
+            ':!GTAFreeSTEMUITests/HighSchoolJourneys.swift'
+          echo "APP_SHA=$app_sha" >> "$GITHUB_ENV"
+          echo "App source $app_sha / QA checkout $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure a fresh iPhone and run the selected tests
+        id: tests
+        run: bash .github/scripts/run-overhaul-qa.sh
+
+      - name: Export original simulator PNGs to the ordinary job log
+        if: always() && matrix.size != 'units' && steps.tests.outcome != 'skipped'
+        env:
+          TEST_OUTCOME: ${{ steps.tests.outcome }}
+        run: |
+          set -euo pipefail
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/overhaul.xcresult" \
+            --output-path "$RUNNER_TEMP/overhaul-attachments"
+          set -- export "$RUNNER_TEMP/overhaul-attachments" "$TEXT_SIZE-$APPEARANCE"
+          if [[ "$TEST_OUTCOME" != success ]]; then set -- "$@" --diagnostic; fi
+          for name in bottom-home bottom-home-note bottom-browse bottom-detail \
+            bottom-school bottom-notebook bottom-support bottom-account \
+            browse-query-software-keyboard browse-empty-above-software-keyboard \
+            browse-empty-footer-restored alerts-system-size alerts-light alerts-light-large alerts-dark-large-rtl \
+            filters-light filters-light-large filters-dark-large-rtl \
+            browse-options-light-large browse-options-dark-large-rtl \
+            alerts-overlapping-event-summary alerts-matched-event-details; do
+            set -- "$@" --require "$name"
+          done
+          python3 docs/scripts/ios-qa-screenshots.py "$@"

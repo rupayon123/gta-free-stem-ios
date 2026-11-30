@@ -40,7 +40,7 @@ final class HighSchoolJourneys: XCTestCase {
             if swipeUp { low.press(forDuration: 0.05, thenDragTo: high) }
             else { high.press(forDuration: 0.05, thenDragTo: low) }
         }
-        let snapshot = XCTAttachment(screenshot: surface.screenshot()); snapshot.name = "unreachable-control"; snapshot.lifetime = .keepAlways; add(snapshot)
+        capture("unreachable-control")
         let hierarchy = XCTAttachment(string: surface.debugDescription); hierarchy.name = "unreachable-control-hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
         XCTFail("The requested control did not enter the observed content viewport after bounded scrolling.")
     }
@@ -71,7 +71,9 @@ final class HighSchoolJourneys: XCTestCase {
         XCTAssertTrue(firstPathway.waitForExistence(timeout: 15))
     }
     private func capture(_ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = name; shot.lifetime = .keepAlways
+        let shot = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        shot.name = name
+        shot.lifetime = .keepAlways
         add(shot)
     }
     private func back() {
@@ -135,7 +137,7 @@ final class HighSchoolJourneys: XCTestCase {
     }
 
     func test26BrowseSoftwareKeyboardAndFooterClearance() {
-        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_CA"]
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_CA", "-preferredTheme", "System"]
         app.launch()
         let footer = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab-'")).firstMatch
         XCTAssertTrue(footer.waitForExistence(timeout: 25))
@@ -158,13 +160,7 @@ final class HighSchoolJourneys: XCTestCase {
         XCTAssertGreaterThanOrEqual(query.frame.minY, app.navigationBars.firstMatch.frame.maxY)
         XCTAssertLessThanOrEqual(query.frame.maxY, keyboard.frame.minY)
 
-        func captureScreen(_ name: String) {
-            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            shot.name = name
-            shot.lifetime = .keepAlways
-            add(shot)
-        }
-        captureScreen("browse-query-software-keyboard")
+        capture("browse-query-software-keyboard")
 
         let scroll = app.scrollViews.containing(.textField, identifier: "browse-query").firstMatch
         XCTAssertTrue(scroll.exists)
@@ -187,7 +183,7 @@ final class HighSchoolJourneys: XCTestCase {
         scrollForwardToShow(noMatches, above: keyboard.frame.minY)
         XCTAssertTrue(letter.isHittable)
         XCTAssertFalse(footer.exists)
-        captureScreen("browse-empty-above-software-keyboard")
+        capture("browse-empty-above-software-keyboard")
 
         app.typeText(XCUIKeyboardKey.return.rawValue)
         let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
@@ -196,7 +192,7 @@ final class HighSchoolJourneys: XCTestCase {
         XCTAssertEqual(query.value as? String, text)
         XCTAssertLessThanOrEqual(scroll.frame.maxY, footer.frame.minY)
         scrollForwardToShow(app.buttons["Reset"], above: scroll.frame.maxY)
-        captureScreen("browse-empty-footer-restored")
+        capture("browse-empty-footer-restored")
     }
 
     func test23RealCatalogueHomeBrowseAndMap() {
@@ -507,8 +503,7 @@ final class HighSchoolJourneys: XCTestCase {
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: reduced)
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
         XCTAssertEqual(reduced.value as? String, "1")
-        let shot = XCTAttachment(screenshot: settings.screenshot())
-        shot.name = "real-settings-reduce-motion"; shot.lifetime = .keepAlways; add(shot)
+        capture("real-settings-reduce-motion")
         settings.terminate()
     }
     func test03DarkLargestTextAndRealSystemReducedMotion() {
@@ -622,7 +617,7 @@ final class HighSchoolJourneys: XCTestCase {
     }
 
     func test10BottomContentRemainsAboveNavigation() {
-        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_CA", "-navigation-diagnostic"]
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_CA", "-preferredTheme", "System", "-navigation-diagnostic"]
         app.launch()
         let footer = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tab-")).firstMatch
         XCTAssertTrue(footer.waitForExistence(timeout: 15))
@@ -1122,6 +1117,29 @@ final class HighSchoolJourneys: XCTestCase {
         }
     }
 
+    func test12SystemSizeAlertPreferences() {
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_CA", "-preferredTheme", "System"]
+        app.launch()
+        let footer = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab-'")).firstMatch
+        XCTAssertTrue(footer.waitForExistence(timeout: 25))
+        tap("tab-browse")
+        XCTAssertTrue(element("browse-query").waitForExistence(timeout: 15))
+
+        let options = element("browse-options")
+        if options.exists { tap("browse-options") }
+        tap("browse-alerts")
+
+        let reminder = app.switches["daily-reminder-toggle"]
+        XCTAssertTrue(reminder.waitForExistence(timeout: 10))
+        reveal(reminder)
+        XCTAssertTrue(reminder.isHittable)
+        XCTAssertFalse(reminder.label.isEmpty)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        XCTAssertFalse(springboard.alerts.firstMatch.exists, "Opening Alerts must not request permission")
+        capture("alerts-system-size")
+        tap("alerts-done")
+        XCTAssertTrue(element("browse-query").waitForExistence(timeout: 5))
+    }
 }
 
 // The separately staged near-limit fixture is never part of the app bundle or an owner data store.
