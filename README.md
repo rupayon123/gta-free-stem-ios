@@ -10,10 +10,18 @@ Find free science, technology, engineering and math activities across the Greate
 
 <table>
 <tr><th width="50%">Home</th><th width="50%">Browse</th></tr>
-<tr><td align="center"><a href="docs/showcase/ios-home-simulator-2026-11-26.png"><img src="docs/showcase/ios-home-simulator-2026-11-26.png" alt="Home showing the illustrated GTA FREE STEM logo, Browse all activities and four topics" width="300"></a></td><td align="center"><a href="docs/showcase/ios-browse-17e-simulator-2026-11-26.png"><img src="docs/showcase/ios-browse-17e-simulator-2026-11-26.png" alt="Browse on iPhone 17e showing the Pollinators search and a Brampton garden show with its date and provider link" width="300"></a></td></tr>
+<tr>
+<td align="center"><a href="docs/showcase/ios-home-simulator-2026-11-26.png"><img src="docs/showcase/ios-home-simulator-2026-11-26.png" alt="Home showing the illustrated GTA FREE STEM logo, Browse all activities and four topics" width="300"></a><br>Start with a topic or browse all activities.</td>
+<td align="center"><a href="docs/showcase/ios-browse-17e-simulator-2026-11-26.png"><img src="docs/showcase/ios-browse-17e-simulator-2026-11-26.png" alt="Pollinators search with a dated Brampton garden show and a provider link" width="300"></a><br>A search for pollinators finds the Brampton Horticultural Society’s Seedy Saturday and Garden Show.</td>
+</tr>
+<tr><th>Filters</th><th>Event details</th></tr>
+<tr>
+<td align="center"><a href="docs/showcase/ios-filters-17e-simulator-2026-11-26.png"><img src="docs/showcase/ios-filters-17e-simulator-2026-11-26.png" alt="Filters showing sort order, volunteer hours, co-op, mentorship, scholarships and a 25 km radius" width="300"></a><br>Choose school opportunities and a search radius, then save the filter for later.</td>
+<td align="center"><a href="docs/showcase/ios-details-uhn-simulator-2026-11-26.png"><img src="docs/showcase/ios-details-uhn-simulator-2026-11-26.png" alt="University Health Network STEM Pathways neuroscience talk with its online schedule, program page, calendar and Save controls" width="300"></a><br>University Health Network STEM Pathways lists its online neuroscience talk. Open the program page for registration.</td>
+</tr>
 </table>
 
-Both images were captured on November 26, 2026 in Toronto using iOS 27 simulators. They show two development candidates that preceded pull request #13. [Screenshot dates and sources](docs/showcase/README.md)
+These four images were captured on November 26, 2026 in Toronto using iOS 27 simulators. They show development builds that preceded pull request #13. Event listings reflect the capture date. [Screenshot dates and sources](docs/showcase/README.md)
 
 ## Find an activity
 

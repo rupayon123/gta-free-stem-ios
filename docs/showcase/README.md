@@ -2,12 +2,16 @@
 
 ## November iPhone gallery
 
-The Home and Browse images are the original full-resolution PNGs from two local iOS 27 simulator builds. Both were captured on the evening of November 26, 2026 in Toronto (November 27 UTC), before pull request #13. TestFlight build 79 has a separate release record.
+The four gallery images are original full-resolution PNGs from local iOS 27 simulator builds. They were captured on the evening of November 26, 2026 in Toronto (November 27 UTC), before pull request #13. TestFlight build 79 has a separate release record.
 
 | Image | Simulator and content | Installed executable SHA-256 | Original PNG SHA-256 |
 | --- | --- | --- | --- |
 | [Home](ios-home-simulator-2026-11-26.png) | 1206 × 2622, simulator model `iPhone19,2`. The launch animation has finished. The illustrated masthead, Browse action, topic tiles and five tabs are visible. | `61b225bce641dec4755764e75cc679cc2ff2d2ff730f001bc89a5aa40e1eebcb` | `4979ed33aa100cb024e2fd4af5bb0f7a06d57c092c535603e594b658c8b732db` |
 | [Browse](ios-browse-17e-simulator-2026-11-26.png) | 1170 × 2532, iPhone 17e, standard text. A Pollinators search in Peel shows the Brampton Horticultural Society’s Seedy Saturday and Garden Show, its date and its source link. | `9887bbe7d1fddb31bfcea9f616cbe074b882a2842a2c7655ba77ce35f1028908` | `de66957a7afcacba081859e4103610da12d4d3c5c8c250daf4a2ed628aac33fa` |
+| [Filters](ios-filters-17e-simulator-2026-11-26.png) | 1170 × 2532, iPhone 17e, standard text. The sort and school options appear above the distance slider, set to 25 km. | `61b225bce641dec4755764e75cc679cc2ff2d2ff730f001bc89a5aa40e1eebcb` | `78bd46b6e5eca970d26bc12aaf87241821110186deea62c48cc7dbb12ba1ad75` |
+| [Event details](ios-details-uhn-simulator-2026-11-26.png) | 1206 × 2622, iPhone 18 Pro. University Health Network STEM Pathways’ *STEM Talks: Neuroscience* listing shows the online schedule, intended audience, program page and Save action. | The attachment manifest identifies the capture and omits the executable digest. | `55272b80b206ae9dbf13f9ee22f5d5081965b62e421cfba198b0f4d1c09c198a` |
+
+The Details capture was recorded at 9:51 p.m. Toronto time by `HighSchoolJourneys/test24ReviewedOrganizerShortcutFindsDatedVirtualEvent()`. [UHN STEM Pathways event page](https://uhnstempathways.ca/upcoming/neuroscience27)
 
 ## October and September archive
 
