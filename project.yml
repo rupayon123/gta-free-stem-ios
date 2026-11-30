@@ -39,6 +39,7 @@ targets:
         excludes:
           - MacCatalyst-Info.plist
           - MacCatalyst.entitlements
+      - path: GTAFreeSTEMTests/ListingTranslationFixtures.swift
     resources:
       - GTAFreeSTEM/Assets.xcassets
       - GTAFreeSTEM/Resources
@@ -85,6 +86,9 @@ targets:
         DEVELOPMENT_TEAM: FE33NM88XX
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: true
+      configs:
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: "$(inherited) ListingTranslationFixtures.swift"
     dependencies:
       - target: GTAFreeSTEMWatch
         destinationFilters: [iOS]

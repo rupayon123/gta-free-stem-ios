@@ -793,11 +793,12 @@ final class OpportunityStore: ObservableObject {
 
     /// Isolated, source-linked record for a labelled replay of Mac output. Never published.
     func prepareMacTranslationReplay() async -> Bool {
-        guard let feed = try? await Task.detached(priority: .userInitiated, operation: { try LocalOpportunitySnapshot.loadFull() }).value,
-              let listing = feed.data.first(where: { $0.id == MacTranslationLayoutReplay.id }),
+        let bytes = Data(ListingTranslationFixtures.torontoLearningCircle.utf8)
+        guard let listing = try? JSONDecoder().decode(Opportunity.self, from: bytes),
+              listing.id == MacTranslationLayoutReplay.id,
               FullDescriptionBinding.hash(listing.title) == MacTranslationLayoutReplay.titleHash,
               FullDescriptionBinding.hash(listing.description) == MacTranslationLayoutReplay.descriptionHash else { return false }
-        let isolated = OpportunityListResponse(data: [listing], meta: .init(activeCount: 1, lastUpdated: feed.meta?.lastUpdated))
+        let isolated = OpportunityListResponse(data: [listing], meta: .init(activeCount: 1, lastUpdated: "2026-11-10"))
         await retainFullFeed(isolated, source: .previewDatabase)
         apply(isolated, source: retainedFeedSource)
         huntPhase = .cached

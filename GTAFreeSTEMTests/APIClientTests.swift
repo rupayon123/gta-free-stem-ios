@@ -2380,9 +2380,7 @@ final class APIClientTests: XCTestCase {
     }
 
     func testReportedFullDescriptionIsSegmentedWithoutLosingBytes() throws {
-        let url = try XCTUnwrap(AppResources.url(forResource: "opportunities", withExtension: "json"))
-        let feed = try JSONDecoder().decode(OpportunityListResponse.self, from: Data(contentsOf: url))
-        let item = try XCTUnwrap(feed.data.first { $0.id == "tpl-rss-6a2afd9cf56bd86e00b61de1" })
+        let item = try JSONDecoder().decode(Opportunity.self, from: Data(ListingTranslationFixtures.torontoLearningCircle.utf8))
         let plan = try XCTUnwrap(ListingTranslationPlan.make([.init(listingID: item.id, field: "description", source: item.description)]))
         XCTAssertGreaterThan(plan.requests.count, 1)
         XCTAssertTrue(plan.fields[0].map(\.source).joined().utf8.elementsEqual(item.description.utf8))
@@ -2587,9 +2585,7 @@ final class APIClientTests: XCTestCase {
 
     @MainActor
     func testMarkhamMixedTitleAndBodyKeepEnglishAndRequestTraditionalChinese() async throws {
-        let url = try XCTUnwrap(AppResources.url(forResource: "opportunities", withExtension: "json"))
-        let feed = try JSONDecoder().decode(OpportunityListResponse.self, from: Data(contentsOf: url))
-        let item = try XCTUnwrap(feed.data.first { $0.id == "markham-rss-6aeffe149d27a000455676ab" })
+        let item = try JSONDecoder().decode(Opportunity.self, from: Data(ListingTranslationFixtures.markhamMaps.utf8))
         let session = SessionStore(defaults: UserDefaults(suiteName: "MarkhamMixed.\(UUID().uuidString)")!, preferredLanguages: ["en"])
         let owner = UUID()
         for (field, source, marker) in [("title", item.title, "智能"), ("description", item.description, "想利用")] {
@@ -3109,52 +3105,23 @@ final class APIClientTests: XCTestCase {
             URLProtocolStub.reset()
         }
 
-        let feedURL = URL(string: "https://gta-free-stem.vercel.app/opportunities.json")!
-        let session = makeURLSessionForStub()
-        let bundled = try LocalOpportunitySnapshot.loadFull()
-        let now = try bundledSnapshotTestNow()
-        let client = APIClient(feedURL: feedURL, session: session, now: { now })
-        let target = try XCTUnwrap(bundled.data.first {
-            LocalOpportunitySnapshot.isCurrentlyAvailable($0, on: now)
-        })
-        XCTAssertTrue(target.translations.isEmpty)
-        let expectedDescription = target.description
-        let bundleURL = try XCTUnwrap(AppResources.url(forResource: "opportunities", withExtension: "json"))
-        var liveOnly = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(contentsOf: bundleURL)) as? [String: Any]
-        )
-        let bundledItems = try XCTUnwrap(liveOnly["opportunities"] as? [[String: Any]])
-        var targetItem = try XCTUnwrap(bundledItems.first { $0["id"] as? String == target.id })
-        targetItem["translations"] = [:]
-        liveOnly["opportunities"] = [targetItem]
-        liveOnly["count"] = 1
-        var sourceHealth = try XCTUnwrap(liveOnly["sourceHealth"] as? [String: Any])
-        var libraryHealth = try XCTUnwrap(sourceHealth["library"] as? [String: Any])
-        libraryHealth["acceptedListings"] = 1
-        libraryHealth["minimumAcceptedListings"] = 1
-        sourceHealth["library"] = libraryHealth
-        liveOnly["sourceHealth"] = sourceHealth
-        var contentRights = try XCTUnwrap(liveOnly["contentRights"] as? [String: Any])
-        let rightsSources = try XCTUnwrap(contentRights["sources"] as? [[String: Any]])
-        var targetRights = try XCTUnwrap(
-            rightsSources.first { $0["organization"] as? String == target.organization }
-        )
-        targetRights["records"] = 1
-        contentRights["sources"] = [targetRights]
-        liveOnly["contentRights"] = contentRights
-        let liveOnlyData = try JSONSerialization.data(withJSONObject: liveOnly, options: [.sortedKeys])
+        let date = "2026-11-10"
+        let now = try XCTUnwrap(FeedFreshness.date(from: date))
+        let feedURL = URL(string: "https://primary.example/source-only-listing.json")!
+        let client = APIClient(feedURL: feedURL, session: makeURLSessionForStub(), now: { now })
+        let listing = approvedProviderOpportunity(id: "source-only-listing", title: "Paper sundials",
+                                                  description: "Trace shadows throughout the afternoon.")
+        let feed = OpportunityListResponse(data: [listing], meta: .init(activeCount: 1, lastUpdated: date),
+            sourceHealth: sourceHealth(publishedCount: 1),
+            contentRights: .init(termsVerifiedAt: date, sources: [approvedProviderRightsSource(records: 1, termsVerifiedAt: date)],
+                                 restrictedOpportunityIDs: []))
+        URLProtocolStub.register(responseFor: feedURL, statusCode: 200, body: try JSONEncoder().encode(feed))
 
-        URLProtocolStub.register(
-            responseFor: feedURL,
-            statusCode: 200,
-            body: liveOnlyData
-        )
-
-        let response = try await client.opportunities(query: target.title, mode: .all, filters: OpportunityFilters())
-
-        XCTAssertEqual(response.data.count, 1)
-        XCTAssertEqual(response.data.first?.id, target.id)
-        XCTAssertEqual(response.data.first?.localizedDescription(language: .fr), expectedDescription)
+        for query in [listing.title, "shadows"] {
+            let response = try await client.opportunities(query: query, mode: .all, filters: OpportunityFilters())
+            XCTAssertEqual(response.data.map(\.id), [listing.id])
+            XCTAssertEqual(response.data.first?.localizedDescription(language: .fr), listing.description)
+        }
     }
 
     func testLocalOpportunitySnapshotIgnoresUnprovenLegacyProgramLanguage() throws {
@@ -3163,13 +3130,12 @@ final class APIClientTests: XCTestCase {
         var filters = OpportunityFilters()
         filters.language = "ja"
 
-        let fullFeed = try LocalOpportunitySnapshot.loadFull()
-        let response = LocalOpportunitySnapshot.filter(fullFeed.data, query: "", mode: .all, filters: filters, now: try bundledSnapshotTestNow())
-
-        XCTAssertFalse(response.isEmpty)
-        XCTAssertTrue(response.allSatisfy { $0.language.contains("en") })
+        let rows = [opportunity(id: "english", title: "Library makers", language: ["en"]),
+                    opportunity(id: "japanese", title: "Science workshop", language: ["ja"])]
+        let response = LocalOpportunitySnapshot.filter(rows, query: "", mode: .all, filters: filters)
+        XCTAssertEqual(Set(response.map(\.id)), ["english", "japanese"])
         filters.language = "all"
-        let neutral = LocalOpportunitySnapshot.filter(fullFeed.data, query: "", mode: .all, filters: filters, now: try bundledSnapshotTestNow())
+        let neutral = LocalOpportunitySnapshot.filter(rows, query: "", mode: .all, filters: filters)
         XCTAssertEqual(response.map(\.id), neutral.map(\.id))
     }
 
@@ -3244,25 +3210,17 @@ final class APIClientTests: XCTestCase {
     }
 
     func testContentRightsRejectsSelfDeclaredProviderAndUnreviewedDigest() throws {
-        let bundled = try LocalOpportunitySnapshot.loadFull()
-        let rights = try legacyRights(for: bundled)
-        let source = try XCTUnwrap(rights.sources.first)
-        let feedDate = try XCTUnwrap(FeedFreshness.date(from: bundled.meta?.lastUpdated))
+        let date = "2026-11-10"
+        let clock = try XCTUnwrap(FeedFreshness.date(from: date))
+        let source = approvedProviderRightsSource(records: 1, termsVerifiedAt: date)
+        let listing = approvedProviderOpportunity(id: "rights-fixture", title: "A library science workshop")
 
         func response(with changedSource: OpportunityListResponse.ContentRights.Source) -> OpportunityListResponse {
-            OpportunityListResponse(
-                data: bundled.data,
-                meta: bundled.meta,
-                sourceHealth: bundled.sourceHealth,
-                contentRights: OpportunityListResponse.ContentRights(
-                    termsVerifiedAt: rights.termsVerifiedAt,
-                    sources: [changedSource] + Array(rights.sources.dropFirst()),
-                    restrictedOpportunityIDs: rights.restrictedOpportunityIDs
-                )
-            )
+            OpportunityListResponse(data: [listing], meta: .init(activeCount: 1, lastUpdated: date),
+                contentRights: .init(termsVerifiedAt: date, sources: [changedSource], restrictedOpportunityIDs: []))
         }
 
-        XCTAssertTrue(response(with: source).hasReleaseReadyContentRights(now: feedDate.addingTimeInterval(3_600)))
+        XCTAssertTrue(response(with: source).hasReleaseReadyContentRights(now: clock))
         let unapprovedProvider = OpportunityListResponse.ContentRights.Source(
             organization: "Unapproved Library",
             sourceHost: source.sourceHost,
@@ -3304,16 +3262,16 @@ final class APIClientTests: XCTestCase {
         )
         XCTAssertFalse(
             response(with: firstPartyHostClaim)
-                .hasReleaseReadyContentRights(now: feedDate.addingTimeInterval(3_600))
+                .hasReleaseReadyContentRights(now: clock)
         )
 
         XCTAssertFalse(
             response(with: unapprovedProvider)
-                .hasReleaseReadyContentRights(now: feedDate.addingTimeInterval(3_600))
+                .hasReleaseReadyContentRights(now: clock)
         )
         XCTAssertFalse(
             response(with: unreviewedDigest)
-                .hasReleaseReadyContentRights(now: feedDate.addingTimeInterval(3_600))
+                .hasReleaseReadyContentRights(now: clock)
         )
     }
 
@@ -3587,13 +3545,18 @@ final class APIClientTests: XCTestCase {
     @MainActor
     func testReviewedSupplementIsSearchableOfflineWithoutReplacingLibraryRows() async throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-26T18:00:00Z"))
-        let original = try LocalOpportunitySnapshot.loadFull(now: now)
+        var storeClock = Date.now
+        let original = try LocalOpportunitySnapshot.loadFull(now: storeClock)
         let reviewed = ReviewedOpportunitySupplement.bundled
         XCTAssertEqual(reviewed.count, 16)
         let defaults = makeIsolatedDefaults()
-        let store = OpportunityStore(api: APIClient(), defaults: defaults, reviewedSupplement: reviewed, now: { now })
+        let store = OpportunityStore(api: APIClient(), defaults: defaults, reviewedSupplement: reviewed, now: { storeClock })
         let ready = await store.prepareInitialSnapshot(cache: nil)
         XCTAssertTrue(ready)
+        // Validate the actual bundle at load time, then evaluate this archived
+        // set of event, age and search assertions on its original review date.
+        storeClock = now
+        await store.previewCurrentFilters()
         XCTAssertEqual(Set(store.reviewedOrganizations), Set(reviewed.map(\.organization)))
         let expected = LocalOpportunitySnapshot.filter(original.data, query: "", mode: .all,
                                                        filters: OpportunityFilters(), now: now).map(\.id)
@@ -4557,21 +4520,24 @@ final class APIClientTests: XCTestCase {
     }
 
     func testOwnerPermissionPinsConfirmationAndScope() throws {
-        let bundleURL = try XCTUnwrap(AppResources.url(forResource: "opportunities", withExtension: "json"))
-        let base = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: bundleURL)) as? [String: Any])
-        let clock = try bundledSnapshotTestNow()
-        for (key, value) in [("confirmationID", "invented" as Any), ("confirmedAt", "2026-10-26" as Any), ("scope", ["display-event-listings"] as Any)] {
-            var json = base
-            var rights = try XCTUnwrap(json["contentRights"] as? [String: Any])
-            var sources = try XCTUnwrap(rights["sources"] as? [[String: Any]])
-            var permission = try XCTUnwrap(sources[0]["ownerPermission"] as? [String: Any])
-            permission[key] = value
-            sources[0]["ownerPermission"] = permission
-            rights["sources"] = sources
-            json["contentRights"] = rights
-            let response = try JSONDecoder().decode(OpportunityListResponse.self, from: JSONSerialization.data(withJSONObject: json))
-            XCTAssertFalse(response.hasReleaseReadyContentRights(now: clock))
+        let date = "2026-11-10"
+        let clock = try XCTUnwrap(FeedFreshness.date(from: date))
+        let listing = approvedProviderOpportunity(id: "owner-permission-fixture", title: "A library science workshop")
+        typealias Permission = OpportunityListResponse.ContentRights.OwnerPermission
+        func accepts(_ permission: Permission) -> Bool {
+            let source = OpportunityListResponse.ContentRights.Source(
+                organization: listing.organization, sourceHost: "markham.bibliocommons.com", records: 1,
+                status: "owner-confirmed-permission", ownerPermission: permission)
+            let feed = OpportunityListResponse(data: [listing], meta: .init(activeCount: 1, lastUpdated: date),
+                contentRights: .init(termsVerifiedAt: date, sources: [source], restrictedOpportunityIDs: []))
+            return feed.hasReleaseReadyContentRights(now: clock)
         }
+        let approved = Permission(confirmationID: "gta-library-content-2026-10-25", confirmedAt: "2026-10-25",
+                                  scope: ["display-event-listings", "translate-event-listings"])
+        XCTAssertTrue(accepts(approved))
+        XCTAssertFalse(accepts(.init(confirmationID: "invented", confirmedAt: approved.confirmedAt, scope: approved.scope)))
+        XCTAssertFalse(accepts(.init(confirmationID: approved.confirmationID, confirmedAt: "2026-10-26", scope: approved.scope)))
+        XCTAssertFalse(accepts(.init(confirmationID: approved.confirmationID, confirmedAt: approved.confirmedAt, scope: ["display-event-listings"])))
     }
 
     func testActualFullDescriptionTranslationSurvivesFeedSearchAndProjection() async throws {
@@ -4610,25 +4576,6 @@ final class APIClientTests: XCTestCase {
         URLProtocolStub.register(responseFor: mirror, statusCode: 200, body: try encodedFeed(id: "safe-fallback", lastUpdated: "2026-08-20"))
         let response = try await APIClient(feedURL: primary, fallbackFeedURLs: [mirror], session: makeURLSessionForStub(), now: { clock }).opportunityFeed()
         XCTAssertEqual(response.data.map(\.id), ["safe-fallback"])
-    }
-
-    private func legacyRights(for response: OpportunityListResponse) throws -> OpportunityListResponse.ContentRights {
-        let rights = try XCTUnwrap(response.contentRights)
-        let conditions = ["Automated access uses the provider's RSS/XML event feed.", "Every displayed extract links to its original BiblioCommons event page.", "GTA FREE STEM is free and does not monetize provider content."]
-        let sources = rights.sources.map { source in
-            guard ["tpl.bibliocommons.com", "markham.bibliocommons.com"].contains(source.sourceHost) else {
-                return source
-            }
-            return OpportunityListResponse.ContentRights.Source(
-                organization: source.organization, sourceHost: source.sourceHost, records: source.records,
-                status: "terms-permitted", basisUrl: "https://\(source.sourceHost)/info/terms/", conditions: conditions,
-                termsVerifiedAt: rights.termsVerifiedAt, termsVersion: "2018-09-19", termsDigestVersion: "bibliocommons-relevant-sections-v1",
-                termsSectionDigest: source.sourceHost == "tpl.bibliocommons.com"
-                    ? "sha256:c9b14cbd531afa09533e844274bb9f07f8042883e12b5a3990be3100ca5d4b43"
-                    : "sha256:451e63466c801166653f47336e236d05f9a50a3df45a917fa603e92bcd11c8a0"
-            )
-        }
-        return OpportunityListResponse.ContentRights(termsVerifiedAt: rights.termsVerifiedAt, sources: sources, restrictedOpportunityIDs: rights.restrictedOpportunityIDs)
     }
 
     private func encodedFeed(id: String, lastUpdated: String?) throws -> Data {

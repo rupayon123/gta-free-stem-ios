@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		13C5D67EDA6F4B3C83E95AF7 /* ListingTranslationFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F993CE3087E437EB3E85A33 /* ListingTranslationFixtures.swift */; };
+		07F460728B7F4358BA7C468B /* ListingTranslationFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F993CE3087E437EB3E85A33 /* ListingTranslationFixtures.swift */; };
 		E123B011F82B46F5964A0011 /* source-bound-small-translations.json in Resources */ = {isa = PBXBuildFile; fileRef = E123B011F82B46F5964A0012 /* source-bound-small-translations.json */; };
 		0FEC777605D5C112F928C309 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 21AFF436C007F0677616CD97 /* LaunchScreen.storyboard */; };
 		15C4002643726DEDEE370E34 /* opportunities.json in Resources */ = {isa = PBXBuildFile; fileRef = 0D340C91FCBE390D875ED59B /* opportunities.json */; };
@@ -86,6 +88,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		1F993CE3087E437EB3E85A33 /* ListingTranslationFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListingTranslationFixtures.swift; sourceTree = "<group>"; };
 		E123B011F82B46F5964A0012 /* source-bound-small-translations.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "source-bound-small-translations.json"; sourceTree = "<group>"; };
 		075A6BF3E1AAE190CCD6FA31 /* hi */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = hi; path = hi.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		0CCB8D45730C284CAF039598 /* hu */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = hu; path = hu.lproj/InfoPlist.strings; sourceTree = "<group>"; };
@@ -177,6 +180,7 @@
 
 
 				6401728357C617A014393A8C /* APIClientTests.swift */,
+				1F993CE3087E437EB3E85A33 /* ListingTranslationFixtures.swift */,
 				FEE1DAB0C0DE000000000004 /* FreeOpportunityEligibilityTests.swift */,
 				8B21BABCB9154E23096C0B6F /* Info.plist */,
 			);
@@ -477,6 +481,7 @@
 				C1EB9DAA575388E6C6A1522A /* YouthHoursNotebook.swift in Sources */,
 				ED75B1F76AC103CE1F31318D /* YouthListing.swift in Sources */,
 				7210461E6FC5A14FEDE2FCA0 /* APIClient.swift in Sources */,
+				13C5D67EDA6F4B3C83E95AF7 /* ListingTranslationFixtures.swift in Sources */,
 				795D1A1B39BAB88ED21AB068 /* AppShortcuts.swift in Sources */,
 				68A00260FA5F2E54B7D829AE /* BrowseView.swift in Sources */,
 				8A075A7A8FECA9A2C55DEC90 /* ContentView.swift in Sources */,
@@ -510,6 +515,7 @@
 				C89079824D32C4214C419731 /* YouthHoursFileStorageTests.swift in Sources */,
 				7201242EF8F57B21A88CC436 /* YouthHighSchoolTests.swift in Sources */,
 				168AF57FFB6496AE3B843362 /* APIClientTests.swift in Sources */,
+				07F460728B7F4358BA7C468B /* ListingTranslationFixtures.swift in Sources */,
 				FEE1DAB0C0DE000000000005 /* FreeOpportunityEligibilityTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -807,6 +813,7 @@
 				DEVELOPMENT_TEAM = FE33NM88XX;
 				"ENABLE_APP_SANDBOX[sdk=macosx*]" = YES;
 				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
+				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) ListingTranslationFixtures.swift";
 				INFOPLIST_FILE = GTAFreeSTEM/Info.plist;
 				"INFOPLIST_FILE[sdk=macosx*]" = "GTAFreeSTEM/MacCatalyst-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (

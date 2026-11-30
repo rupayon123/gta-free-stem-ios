@@ -793,7 +793,9 @@ struct FrontendLayoutReview: View {
         let reviewSession = SessionStore(defaults: defaults, preferredLanguages: [Self.option("-review-language") ?? "en"])
         reviewSession.preferredTheme = ProcessInfo.processInfo.arguments.contains("-review-system-theme") ? "System" : (ProcessInfo.processInfo.arguments.contains("-review-dark") ? "Dark" : "Light")
         _session = StateObject(wrappedValue: reviewSession)
-        _store = StateObject(wrappedValue: OpportunityStore(api: APIClient(), defaults: defaults))
+        let replayDate = ProcessInfo.processInfo.arguments.contains("-review-mac-translation-replay")
+            ? FeedPublicationRevision.date(from: ListingTranslationFixtures.publicationRevision) : nil
+        _store = StateObject(wrappedValue: OpportunityStore(api: APIClient(), defaults: defaults, now: { replayDate ?? .now }))
         let schema = Schema([OpportunityCacheRecord.self, SavedHuntRecord.self, SeenOpportunityRecord.self, SavedOpportunityRecord.self])
         do {
             _container = State(initialValue: try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true)))
