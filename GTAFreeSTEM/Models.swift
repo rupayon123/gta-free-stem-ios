@@ -401,12 +401,39 @@ struct AccessibilitySupportEvidence: Codable, Hashable, Sendable {
               !["localhost", "local", "internal", "lan", "home", "invalid", "test"].contains(where: { host == $0 || host.hasSuffix("." + $0) }) else { return false }
         return true
     }
+    private static let instantParser = EvidenceInstantParser()
+
     static func parseInstant(_ text: String) -> Date? {
-        guard text.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$"#, options: .regularExpression) != nil else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = formatter.date(from: text), formatter.string(from: date) == text else { return nil }
-        return date
+        instantParser.parse(text)
+    }
+
+    private final class EvidenceInstantParser: @unchecked Sendable {
+        private let lock = NSLock()
+        private let formatter: ISO8601DateFormatter
+        private var validatedDates: [String: Date] = [:]
+        private let maximumCachedDates = 256
+
+        init() {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            self.formatter = formatter
+        }
+
+        func parse(_ text: String) -> Date? {
+            guard text.utf8.count == 24 else { return nil }
+            lock.lock()
+            defer { lock.unlock() }
+            if let cached = validatedDates[text] { return cached }
+
+            // A cache hit has already passed both exact format and calendar
+            // validation. Evidence freshness still uses the current clock.
+            guard text.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$"#, options: .regularExpression) != nil,
+                  let date = formatter.date(from: text), formatter.string(from: date) == text else { return nil }
+
+            if validatedDates.count == maximumCachedDates { validatedDates.removeAll(keepingCapacity: true) }
+            validatedDates[text] = date
+            return date
+        }
     }
 }
 
@@ -1445,6 +1472,7 @@ final class SavedHuntRecord {
     // Optional additive attribute: old on-device stores migrate with nil.
     var requiredSupportRawValue: String? = nil
     var includeSupportOnRequestRawValue: Bool? = nil
+    var programSourceRawValue: String? = nil
     var requiredSupportSelection: Set<String> {
         guard let raw = requiredSupportRawValue else { return [] }
         guard raw.utf8.count <= 2_000, let data = raw.data(using: .utf8),
@@ -1479,6 +1507,7 @@ final class SavedHuntRecord {
         self.leadership = filters.leadership
         self.requiredSupportRawValue = Self.encodeRequiredSupport(filters.requiredSupport)
         self.includeSupportOnRequestRawValue = filters.includeSupportOnRequest
+        self.programSourceRawValue = filters.programSource.rawValue
         self.updatedAt = updatedAt
     }
     static func encodeRequiredSupport(_ values: Set<String>) -> String? {
@@ -1918,6 +1947,32 @@ enum SearchSort: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
+/// Publisher identity comes from the official source page, independent of the venue.
+enum OpportunityProgramSource: String, CaseIterable, Identifiable, Codable, Sendable {
+    case all, beyondLibraries, librariesOnly
+
+    var id: Self { self }
+    var textKey: String { rawValue }
+
+    private static let libraryHosts: Set<String> = [
+        "tpl.bibliocommons.com", "markham.bibliocommons.com"
+    ]
+    private static let beyondLibraryHosts: Set<String> = [
+        "www.ontariosciencecentre.ca", "www.autismontario.com", "www.rom.on.ca",
+        "uhnstempathways.ca", "rascto.ca", "highparknaturecentre.com", "www.biotroopers.com",
+        "calendar.trca.ca", "outreach.engineering.utoronto.ca", "www.bramptonhort.org", "downsviewpark.ca",
+        "www.richmondhill.ca", "frc-events.firstinspires.org"
+    ]
+
+    func includes(sourceURL: String) -> Bool {
+        guard self != .all else { return true }
+        guard let url = URLComponents(string: sourceURL), url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+              let host = url.host?.lowercased() else { return false }
+        return self == .librariesOnly ? Self.libraryHosts.contains(host) : Self.beyondLibraryHosts.contains(host)
+    }
+}
+
 struct OpportunityFilters: Equatable, Codable, Sendable {
     var region = "All"
     var city = ""
@@ -1940,6 +1995,7 @@ struct OpportunityFilters: Equatable, Codable, Sendable {
     var leadership = false
     var requiredSupport: Set<String> = []
     var includeSupportOnRequest = false
+    var programSource = OpportunityProgramSource.all
 
     init(
         region: String = "All",
@@ -1961,7 +2017,8 @@ struct OpportunityFilters: Equatable, Codable, Sendable {
         indigenousFocused: Bool = false,
         leadership: Bool = false,
         requiredSupport: Set<String> = [],
-        includeSupportOnRequest: Bool = false
+        includeSupportOnRequest: Bool = false,
+        programSource: OpportunityProgramSource = .all
     ) {
         self.region = region
         self.city = city
@@ -1983,10 +2040,11 @@ struct OpportunityFilters: Equatable, Codable, Sendable {
         self.leadership = leadership
         self.requiredSupport = requiredSupport
         self.includeSupportOnRequest = includeSupportOnRequest
+        self.programSource = programSource
     }
 
     private enum CodingKeys: String, CodingKey {
-        case region, city, category, age, language, latitude, longitude, distanceKm, sort, includeNewFinds, volunteerHours, coop, mentorship, scholarships, blackFocused, girlsFocused, indigenousFocused, leadership, requiredSupport, includeSupportOnRequest
+        case region, city, category, age, programSource, language, latitude, longitude, distanceKm, sort, includeNewFinds, volunteerHours, coop, mentorship, scholarships, blackFocused, girlsFocused, indigenousFocused, leadership, requiredSupport, includeSupportOnRequest
     }
 
     init(from decoder: Decoder) throws {
@@ -2011,6 +2069,7 @@ struct OpportunityFilters: Equatable, Codable, Sendable {
         leadership = try c.decode(Bool.self, forKey: .leadership)
         requiredSupport = try c.decodeIfPresent(Set<String>.self, forKey: .requiredSupport) ?? []
         includeSupportOnRequest = try c.decodeIfPresent(Bool.self, forKey: .includeSupportOnRequest) ?? false
+        programSource = try c.decodeIfPresent(OpportunityProgramSource.self, forKey: .programSource) ?? .all
     }
 
     var hasLocation: Bool {
@@ -2018,7 +2077,7 @@ struct OpportunityFilters: Equatable, Codable, Sendable {
     }
 
     var hasActiveFilters: Bool {
-        region != "All" ||
+        programSource != .all || region != "All" ||
             !city.isEmpty ||
             category != "All" ||
             !age.isEmpty ||
@@ -2171,16 +2230,17 @@ enum NamedSearchMatching {
                 ?? FeedFreshness.date(from: feed.meta?.lastUpdated)) != nil
     }
 
-    static func ids(for criteria: NamedSearchCriteria, in feed: OpportunityListResponse, language: AppLanguage, now: Date) -> Set<String> {
+    static func ids(for criteria: NamedSearchCriteria, in feed: OpportunityListResponse, supplemental: [Opportunity] = [],
+                    language: AppLanguage, now: Date) -> Set<String> {
         let restricted = Set(feed.contentRights?.restrictedOpportunityIDs ?? [])
-        return Set(LocalOpportunitySnapshot.filter(feed.data, query: criteria.query, mode: criteria.mode,
+        return Set(LocalOpportunitySnapshot.filter(feed.data + supplemental, query: criteria.query, mode: criteria.mode,
                                             filters: criteria.filters, displayLanguage: language, now: now).map(\.id)).subtracting(restricted)
     }
 
     /// Only publisher-declared complete, nonempty successful feeds can advance history.
     /// Failed/preview/partial responses never reach this path from the store.
     static func reconcile(_ searches: [NamedSavedSearch], with feed: OpportunityListResponse,
-                          language: AppLanguage, now: Date) -> [NamedSavedSearch] {
+                          supplemental: [Opportunity] = [], language: AppLanguage, now: Date) -> [NamedSavedSearch] {
         guard !Task.isCancelled, isCompleteCatalog(feed, now: now),
               let publication = FeedPublicationRevision.date(from: feed.publicationRevision)
                 ?? FeedFreshness.date(from: feed.meta?.lastUpdated) else { return searches }
@@ -2188,7 +2248,7 @@ enum NamedSearchMatching {
         for index in result.indices {
             guard !Task.isCancelled else { return searches }
             if let previous = result[index].publicationDate, publication < previous { continue }
-            let matches = ids(for: result[index].criteria, in: feed, language: language, now: now)
+            let matches = ids(for: result[index].criteria, in: feed, supplemental: supplemental, language: language, now: now)
             if result[index].hasBaseline {
                 result[index].unreadIDs.formUnion(matches.subtracting(result[index].knownIDs))
                 result[index].unreadIDs.formIntersection(matches)

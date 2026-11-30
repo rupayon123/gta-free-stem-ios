@@ -1,5 +1,32 @@
 import Foundation
 
+/// App-authored, source-linked facts reviewed for this build. These listings
+/// complement the catalogue after validation and never enter the publisher payload.
+enum ReviewedOpportunitySupplement {
+    static let unverifiedAgeTag = "age eligibility by provider"
+
+    static let bundled: [Opportunity] = {
+        guard let url = AppResources.url(forResource: "reviewed-stem-events", withExtension: "json"),
+              let payload = try? Data(contentsOf: url),
+              let rows = try? JSONDecoder().decode([Opportunity].self, from: payload),
+              rows.allSatisfy({ row in
+                  row.id.hasPrefix("reviewed-") && row.isExplicitlyFree && row.status == "active"
+                      && row.startDate != nil && row.endDate != nil
+                      && row.sourceUrl == row.registrationUrl
+                      && OpportunityProgramSource.beyondLibraries.includes(sourceURL: row.sourceUrl)
+              }),
+              Set(rows.map(\.id)).count == rows.count else { return [] }
+        return rows
+    }()
+
+    static func additions(_ reviewed: [Opportunity], to feed: OpportunityListResponse) -> [Opportunity] {
+        guard !reviewed.isEmpty else { return [] }
+        let excludedIDs = Set(feed.data.map(\.id)).union(feed.contentRights?.restrictedOpportunityIDs ?? [])
+        let publishedPages = Set(feed.data.map(\.sourceUrl))
+        return reviewed.filter { !excludedIDs.contains($0.id) && !publishedPages.contains($0.sourceUrl) }
+    }
+}
+
 enum LocalOpportunitySnapshot {
     /// Decodes the retained feed without applying a hunt. Keeping this separate
     /// lets the store do disk I/O and JSON decoding off the main actor, then
@@ -56,6 +83,7 @@ enum LocalOpportunitySnapshot {
             guard !Task.isCancelled else { return false }
             guard opportunity.isExplicitlyFree else { return false }
             guard isCurrentlyAvailable(opportunity, on: now) else { return false }
+            guard filters.programSource.includes(sourceURL: opportunity.sourceUrl) else { return false }
             guard filters.region == "All" || opportunity.region == filters.region else { return false }
             guard filters.city.isEmpty || opportunity.city == filters.city else { return false }
             guard filters.category == "All" || opportunity.category == filters.category else { return false }
@@ -67,6 +95,10 @@ enum LocalOpportunitySnapshot {
             }
             if !filters.includeNewFinds {
                 guard opportunity.isNewFind != true else { return false }
+            }
+            if isAdultAgeRange || normalizedAge != nil {
+                // Published grade or audience rules do not establish ages.
+                guard !opportunity.tags.contains(ReviewedOpportunitySupplement.unverifiedAgeTag) else { return false }
             }
             if isAdultAgeRange {
                 // "18+" is an adult-program bucket, not the exact age 18.

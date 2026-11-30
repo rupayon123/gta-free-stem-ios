@@ -187,6 +187,9 @@ struct ContentView: View {
     @State private var selectedTab: AppTab = AppTab.launchDefault
     @State private var keyboardVisible = false
     @State private var accessibleNavigationPresented = false
+    @ObservedObject private var alertRouter = OpportunityAlertRouter.shared
+    @State private var showingAlerts = false
+    @State private var presentedAlertRequest: OpportunityAlertRouter.Request?
     @State private var highSchoolActivities = false
     @StateObject private var youth = HighSchoolHubStore.shared
 
@@ -202,6 +205,27 @@ struct ContentView: View {
         .foregroundStyle(Brand.outline(for: colorScheme))
         .tint(Brand.actionFill(for: colorScheme))
         .accessibilityIdentifier("app-root")
+        .task(id: scenePhase == .active ? alertRouter.pendingRequest : nil) {
+            guard scenePhase == .active, let request = alertRouter.pendingRequest else { return }
+            // Keep an open editor intact when a notification is tapped. Present
+            // its summary as soon as the current sheet is dismissed.
+            while !showingAlerts && RootFooterKeyboard.isPresentingModal {
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            }
+            guard !Task.isCancelled, alertRouter.pendingRequest == request else { return }
+            presentedAlertRequest = request
+            showingAlerts = true
+            alertRouter.consume(request)
+        }
+        .sheet(isPresented: $showingAlerts) {
+            OpportunityAlertsSheet(opensLatestSummary: presentedAlertRequest?.opensLatestSummary == true)
+                .id(presentedAlertRequest?.id)
+                .environmentObject(session)
+                .environmentObject(store)
+                .environment(\.layoutDirection, session.language.layoutDirection)
+                .environment(\.locale, Locale(identifier: session.language.localeIdentifier))
+                .dynamicTypeSize(dynamicTypeSize)
+        }
         .onAppear {
 #if DEBUG
             // A smoke capture must observe the real shell after the unchanged
@@ -254,7 +278,9 @@ struct ContentView: View {
                     AppLaunchConfiguration.markScreenshotReady(isReady)
                 }
             } else {
-                await store.bootstrap(cache: persistenceContext)
+                // AppWindowContent prepares the local snapshot before handing
+                // off. Only the cold-launch live refresh remains.
+                await store.refresh(cache: persistenceContext)
             }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -335,6 +361,7 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(session.text(selectedTab.titleKey))
+            .accessibilityHint(session.text("chooseTabHint"))
             .accessibilityIdentifier("tab-navigation-menu")
         }
         .padding(.horizontal, 12)
@@ -681,18 +708,13 @@ struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
                     masthead
-                    Text(session.text("homePurpose"))
-                        .font(PortfolioTypography.largeTitle.weight(.bold))
-                        .foregroundStyle(Brand.outline(for: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
+                    welcome
                     if !store.savedSearches.isEmpty { savedSearchSection }
                     topicSection
-                    Button(action: openResults) {
-                        Label(session.text("browseAllActivities"), systemImage: "arrow.forward")
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                    if !store.reviewedOrganizations.isEmpty { organizationSection }
+                    if !AppRuntime.isFrontendLayoutReview && !AppLaunchConfiguration.isScreenshotCapture {
+                        resourcesAtHome
                     }
-                    .buttonStyle(StoryButtonStyle(kind: .primary))
                     if store.savedSearches.isEmpty { savedSearchSection }
                     if let error = store.savedSearchError {
                         Text(error).font(PortfolioTypography.callout).foregroundStyle(Brand.coral)
@@ -745,12 +767,39 @@ struct HomeView: View {
 
     private var masthead: some View {
         HStack(spacing: 12) {
-            BrandLogoImage(size: 48).accessibilityHidden(true)
-            Text(Brand.compactName).font(PortfolioTypography.headline.weight(.bold))
-                .foregroundStyle(Brand.outline(for: colorScheme))
+            if dynamicTypeSize.isAccessibilitySize {
+                BrandLogoImage(size: 64)
+            } else {
+                BrandLogoImage(size: 48).accessibilityHidden(true)
+                Text(Brand.compactName).font(PortfolioTypography.headline.weight(.bold))
+                    .foregroundStyle(Brand.outline(for: colorScheme))
+            }
             Spacer(minLength: 4)
             ThemeToolbarButton(showLabel: false)
         }
+    }
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(session.text("homePurpose"))
+                .font(PortfolioTypography.largeTitle.weight(.bold))
+                .accessibilityAddTraits(.isHeader)
+            if !dynamicTypeSize.isAccessibilitySize { homeIntroduction }
+            Button(action: openResults) {
+                Label(session.text("browseAllActivities"), systemImage: "arrow.forward")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(StoryButtonStyle(kind: .primary))
+            .accessibilityIdentifier("home-browse-all")
+            if dynamicTypeSize.isAccessibilitySize { homeIntroduction }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var homeIntroduction: some View {
+        Text(session.text("mission"))
+            .font(PortfolioTypography.body)
+            .foregroundStyle(Brand.mutedText(for: colorScheme))
     }
 
     private var topicSection: some View {
@@ -768,8 +817,8 @@ struct HomeView: View {
                         store.beginNewSearch(category: category)
                         selectedTab = .opportunities
                     } label: {
-                        VStack(alignment: .leading, spacing: 14) {
-                            ActivityCategoryMark(category: category, size: 42)
+                        VStack(alignment: .leading, spacing: 10) {
+                            ActivityCategoryMark(category: category, size: 36)
                             HStack(alignment: .top, spacing: 6) {
                                 Text(session.categoryName(category)).font(PortfolioTypography.headline)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -779,7 +828,7 @@ struct HomeView: View {
                         }
                         .foregroundStyle(Brand.outline(for: colorScheme))
                         .padding(16)
-                        .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
                         .background(Brand.topicFill(category: category, scheme: colorScheme), in: RoundedRectangle(cornerRadius: 18))
                         .contentShape(RoundedRectangle(cornerRadius: 18))
                     }
@@ -787,6 +836,45 @@ struct HomeView: View {
                     .accessibilityIdentifier("home-topic-\(category)")
                 }
             }
+        }
+    }
+
+    private var organizationSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(session.text("exploreMore"))
+                .font(PortfolioTypography.title2.weight(.bold))
+                .accessibilityAddTraits(.isHeader)
+            ForEach(store.reviewedOrganizations, id: \.self) { organization in
+                pathwayRow(organization, icon: "magnifyingglass") {
+                    store.beginNewSearch()
+                    store.query = organization
+                    store.filters.programSource = .beyondLibraries
+                    selectedTab = .opportunities
+                }
+            }
+        }
+    }
+
+    private var resourcesAtHome: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(session.text("onlineActivity"))
+                .font(PortfolioTypography.title2.weight(.bold))
+                .accessibilityAddTraits(.isHeader)
+            resourceLink(session.text("ontarioScienceAtHome"), url: URL(string: "https://www.ontariosciencecentre.ca/science-at-home")!)
+            resourceLink(session.text("torontoZooConservation"), url: URL(string: "https://www.torontozoo.com/greatlakes")!)
+        }
+    }
+
+    private func resourceLink(_ title: String, url: URL) -> some View {
+        Link(destination: url) {
+            Label {
+                Text(verbatim: title)
+            } icon: {
+                Image(systemName: "arrow.up.right.square")
+            }
+            .font(PortfolioTypography.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .contentShape(Rectangle())
         }
     }
 
@@ -914,6 +1002,7 @@ enum NamedSearchSummary {
     static func text(_ criteria: NamedSearchCriteria, session: SessionStore) -> String {
         var parts: [String] = []
         if !criteria.query.isEmpty { parts.append(criteria.query) }
+        if criteria.filters.programSource != .all { parts.append(session.text(criteria.filters.programSource.textKey)) }
         if !criteria.filters.city.isEmpty { parts.append(criteria.filters.city) }
         if criteria.filters.category != "All" { parts.append(session.categoryName(criteria.filters.category)) }
         if !criteria.filters.age.isEmpty { parts.append("\(session.text("age")): \(criteria.filters.age)") }

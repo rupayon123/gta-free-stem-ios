@@ -145,22 +145,37 @@ enum HomePathwayInventory {
 protocol NewMatchNotificationDelivering: Sendable {
     /// Returns true only after the system accepts an authorized notification request.
     func deliverNewMatchNotification(title: String, body: String) async -> Bool
+    func deliverNewMatchNotification(identifier: String, title: String, body: String) async -> Bool
+}
+
+extension NewMatchNotificationDelivering {
+    func deliverNewMatchNotification(identifier: String, title: String, body: String) async -> Bool {
+        await deliverNewMatchNotification(title: title, body: body)
+    }
 }
 
 struct SystemNewMatchNotificationDelivery: NewMatchNotificationDelivering {
     func deliverNewMatchNotification(title: String, body: String) async -> Bool {
+        await deliverNewMatchNotification(identifier: "new-opportunities-\(UUID())", title: title, body: body)
+    }
+
+    func deliverNewMatchNotification(identifier: String, title: String, body: String) async -> Bool {
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
             return false
         }
 
+        // A process can stop after system acceptance and before its local receipt.
+        if await center.deliveredNotifications().contains(where: { $0.request.identifier == identifier }) { return true }
+        if await center.pendingNotificationRequests().contains(where: { $0.identifier == identifier }) { return true }
+        guard !Task.isCancelled else { return false }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         let request = UNNotificationRequest(
-            identifier: "new-opportunities-\(Date().timeIntervalSince1970)",
+            identifier: identifier,
             content: content,
             trigger: nil
         )
@@ -179,6 +194,28 @@ struct SystemNewMatchNotificationDelivery: NewMatchNotificationDelivering {
 struct SavedFilterAlertState: Codable, Equatable, Sendable {
     var acknowledgedIDs: Set<String>
     var hasBaseline: Bool
+    // Older v1 records acknowledged unread IDs only. New subscriptions track
+    // the matching catalogue independently of opening a saved filter.
+    var subscriptionID: UUID?
+}
+
+struct OpportunityAlertDigest: Codable, Equatable, Sendable {
+    struct Entry: Codable, Equatable, Identifiable, Sendable {
+        let id: String
+        let title: String
+        let filterNames: [String]
+        let isGeneral: Bool
+    }
+    static let maximumEntries = 32
+    let generatedAt: Date
+    let entries: [Entry]
+    var totalCount: Int { entries.count }
+
+    var isValid: Bool {
+        (1...Self.maximumEntries).contains(entries.count) && Set(entries.map(\.id)).count == entries.count &&
+            entries.allSatisfy { !$0.id.isEmpty && !$0.title.isEmpty && $0.title.count <= 180 &&
+                $0.filterNames.count <= 16 && $0.filterNames.allSatisfy { !$0.isEmpty && $0.count <= 80 } }
+    }
 }
 
 struct OpportunityNotificationPreferences: Codable, Equatable, Sendable {
@@ -187,9 +224,19 @@ struct OpportunityNotificationPreferences: Codable, Equatable, Sendable {
     var hour = 9
     var minute = 0
     var filters: [String: SavedFilterAlertState] = [:]
+    // Optional fields keep installed v1 preferences decodable.
+    var general: SavedFilterAlertState?
+    var deliveredIDs: [String]?
+    var digest: OpportunityAlertDigest?
+    var stagedIDs: [String]?
+    var checkedPublication: Date?
+    var generalEnabled: Bool { general != nil }
 
     var isValid: Bool {
         version == 1 && (0..<24).contains(hour) && (0..<60).contains(minute)
+            && (general?.acknowledgedIDs.count ?? 0) <= 20_000
+            && (deliveredIDs?.count ?? 0) <= 20_000 && (digest?.isValid ?? true)
+            && (stagedIDs?.count ?? 0) <= OpportunityAlertDigest.maximumEntries
             && filters.count <= 16 && filters.allSatisfy {
                 UUID(uuidString: $0.key) != nil && $0.value.acknowledgedIDs.count <= 20_000
             }
@@ -272,6 +319,7 @@ final class OpportunityStore: ObservableObject {
     private var notificationPreferencesReadable = true
     private var notificationPreferenceGeneration = 0
     private var isDeliveringSavedFilterAlert = false
+    private var alertDeliveryTask: Task<Bool, Never>?
     private let notificationScheduler: any OpportunityNotificationScheduling
     @Published var notificationStatusMessage: String?
     @Published var didRestoreLastHunt = false
@@ -295,6 +343,13 @@ final class OpportunityStore: ObservableObject {
     private var lastNotificationSentAt: Date?
     private var lastRefreshStartedAt: Date?
     private var inMemoryFeed: OpportunityListResponse?
+    private let reviewedSupplement: [Opportunity]
+    private var reviewedRows: [Opportunity] = []
+
+    var reviewedOrganizations: [String] {
+        Set(reviewedRows.filter { LocalOpportunitySnapshot.isCurrentlyAvailable($0, on: now()) }
+            .map(\.organization)).sorted()
+    }
     private var catalogueGeneration = 0
     private var overlayInstallGeneration = 0
     private var overlayExpiryTask: Task<Void, Never>?
@@ -317,6 +372,9 @@ final class OpportunityStore: ObservableObject {
                 overlay.generatedAt <= now() && now() < overlay.expiresAt ? overlay : nil
         }
         inMemoryFeed = response
+        reviewedRows = response.map {
+            AppLaunchConfiguration.isScreenshotCapture ? [] : ReviewedOpportunitySupplement.additions(reviewedSupplement, to: $0)
+        } ?? []
         preparedListingOverlay = preservedOverlay
         retainedFeedSHA256 = nil
         preparedSearchIndex = nil
@@ -333,11 +391,12 @@ final class OpportunityStore: ObservableObject {
             if let preservedOverlay { scheduleOverlayExpiry(preservedOverlay) }
         }
         let snapshotNow = now()
+        let catalogue = response.data + reviewedRows
         let inventory = await Task.detached(priority: .userInitiated) {
-            let modes = HomePathwayInventory.availableModes(in: response.data, now: snapshotNow)
+            let modes = HomePathwayInventory.availableModes(in: catalogue, now: snapshotNow)
             var cities = Set<String>()
             var categories = Set<String>()
-            for opportunity in response.data {
+            for opportunity in catalogue {
                 guard opportunity.isExplicitlyFree,
                       LocalOpportunitySnapshot.isCurrentlyAvailable(opportunity, on: snapshotNow)
                 else { continue }
@@ -378,9 +437,10 @@ final class OpportunityStore: ObservableObject {
                   overlay.generatedAt != retained.generatedAt || overlay.packSHA256 == retained.packSHA256 else { return false }
         }
         let snapshotQuery = query, snapshotMode = mode, snapshotFilters = filters, snapshotNow = now()
+        let catalogue = feed.data + reviewedRows
         let worker = Task.detached(priority: .userInitiated) {
-            let index = LocalOpportunitySnapshot.prepareSearchIndex(feed.data, displayLanguage: locale, overlay: overlay, feedSHA256: digest, now: snapshotNow)
-            let filtered = LocalOpportunitySnapshot.filter(feed.data, query: snapshotQuery, mode: snapshotMode, filters: snapshotFilters,
+            let index = LocalOpportunitySnapshot.prepareSearchIndex(catalogue, displayLanguage: locale, overlay: overlay, feedSHA256: digest, now: snapshotNow)
+            let filtered = LocalOpportunitySnapshot.filter(catalogue, query: snapshotQuery, mode: snapshotMode, filters: snapshotFilters,
                 displayLanguage: locale, now: snapshotNow, preparedSearchIndex: index, preparedOverlay: overlay, currentFeedSHA256: digest)
             return (index, filtered)
         }
@@ -448,6 +508,7 @@ final class OpportunityStore: ObservableObject {
         defaults: UserDefaults = .standard,
         notificationDelivery: any NewMatchNotificationDelivering = SystemNewMatchNotificationDelivery(),
         notificationScheduler: any OpportunityNotificationScheduling = SystemOpportunityNotificationScheduler(),
+        reviewedSupplement: [Opportunity] = [],
         now: @escaping () -> Date = { .now }
     ) {
         self.api = api
@@ -455,6 +516,7 @@ final class OpportunityStore: ObservableObject {
         self.now = now
         self.notificationDelivery = notificationDelivery
         self.notificationScheduler = notificationScheduler
+        self.reviewedSupplement = reviewedSupplement
         if let data = defaults.data(forKey: Self.notificationPreferencesKey) {
             if data.count <= 4_000_000,
                let value = try? JSONDecoder().decode(OpportunityNotificationPreferences.self, from: data), value.isValid {
@@ -542,7 +604,7 @@ final class OpportunityStore: ObservableObject {
                 huntPhase = retainedFeedSource == .publicLiveFeed ? .fresh : .cached
                 errorMessage = nil
                 await reconcileNamedSearches(with: fullFeed)
-                if notifyOnNewMatches { await deliverSavedFilterAlerts(from: fullFeed) }
+                await deliverSavedFilterAlerts(from: fullFeed)
                 return
             }
             if OpportunityFeedSelection.isOlder(fullFeed, than: inMemoryFeed, now: self.now()) {
@@ -592,12 +654,12 @@ final class OpportunityStore: ObservableObject {
                 huntPhase = retainedFeedSource == .publicLiveFeed ? .fresh : .cached
                 return
             }
-            let newCount = updateKnownIDs(in: fullFeed.data, matching: response.data)
+            let newCount = updateKnownIDs(in: fullFeed.data + reviewedRows, matching: response.data)
             apply(response, source: retainedFeedSource)
             persist(cachePayload, in: context)
             if let context {
                 _ = try? SavedOpportunityLibrary.reconcile(
-                    with: fullFeed.data,
+                    with: fullFeed.data + reviewedRows,
                     in: context,
                     markMissingAsUnavailable: fullFeed.permitsDestructiveSavedReconciliation,
                     restrictedOpportunityIDs: Set(
@@ -612,7 +674,7 @@ final class OpportunityStore: ObservableObject {
             lastSuccessfulHuntAt = self.now()
             huntPhase = .fresh
             errorMessage = nil
-            if notifyOnNewMatches { await deliverSavedFilterAlerts(from: fullFeed) }
+            await deliverSavedFilterAlerts(from: fullFeed)
         } catch {
             if let context {
                 _ = await applyCachedResultsIfAvailableOffMain(in: context)
@@ -678,11 +740,11 @@ final class OpportunityStore: ObservableObject {
         observeStartup("current-hunt-filtered")
 #endif
         if let inMemoryFeed {
-            seedKnownIDsIfNeeded(with: inMemoryFeed.data)
+            seedKnownIDsIfNeeded(with: inMemoryFeed.data + reviewedRows)
         }
         if let context, let inMemoryFeed {
             _ = try? SavedOpportunityLibrary.reconcile(
-                with: inMemoryFeed.data,
+                with: inMemoryFeed.data + reviewedRows,
                 in: context,
                 markMissingAsUnavailable: false,
                 restrictedOpportunityIDs: Set(
@@ -721,6 +783,14 @@ final class OpportunityStore: ObservableObject {
     }
 
 #if DEBUG
+    func prepareNotificationDigestLayoutReview() {
+        guard AppRuntime.isFrontendLayoutReview, ProcessInfo.processInfo.arguments.contains("-review-event-digest"),
+              let sample = inMemoryFeed?.data.first(where: { $0.id == "sample-solar-robot" }) else { return }
+        notificationPreferences.digest = OpportunityAlertDigest(generatedAt: now(), entries: [
+            .init(id: sample.id, title: sample.title, filterNames: ["Robotics club", "Weekend picks"], isGeneral: true)
+        ])
+    }
+
     /// Isolated, source-linked record for a labelled replay of Mac output. Never published.
     func prepareMacTranslationReplay() async -> Bool {
         guard let feed = try? await Task.detached(priority: .userInitiated, operation: { try LocalOpportunitySnapshot.loadFull() }).value,
@@ -812,7 +882,8 @@ final class OpportunityStore: ObservableObject {
                 indigenousFocused: record.indigenousFocused,
                 leadership: record.leadership,
                 requiredSupport: record.requiredSupportSelection,
-                includeSupportOnRequest: record.includeSupportOnRequestRawValue ?? false
+                includeSupportOnRequest: record.includeSupportOnRequestRawValue ?? false,
+                programSource: OpportunityProgramSource(rawValue: record.programSourceRawValue ?? "") ?? .all
             )
             await restoreCachedResultsIfAvailable(in: context)
         } catch {
@@ -846,6 +917,7 @@ final class OpportunityStore: ObservableObject {
         // An explicit data reset also revokes all local reminder opt-ins.
         // Invalidate suspended permission/scheduling requests before cancelling.
         notificationPreferenceGeneration &+= 1
+        alertDeliveryTask?.cancel()
         notificationPreferences = OpportunityNotificationPreferences()
         notificationPreferencesReadable = true
         defaults.removeObject(forKey: Self.notificationPreferencesKey)
@@ -905,6 +977,44 @@ final class OpportunityStore: ObservableObject {
         notificationPreferences.filters[id.uuidString] != nil
     }
 
+    var latestNotificationDigest: OpportunityAlertDigest? { notificationPreferences.digest }
+
+    func notificationOpportunity(id: String) -> Opportunity? {
+        guard let feed = inMemoryFeed, feed.contentRights?.restrictedOpportunityIDs?.contains(id) != true,
+              let row = feed.data.first(where: { $0.id == id }) ?? reviewedRows.first(where: { $0.id == id }),
+              row.isExplicitlyFree, LocalOpportunitySnapshot.isCurrentlyAvailable(row, on: now()) else { return nil }
+        return row
+    }
+
+    @discardableResult
+    func setGeneralEventAlerts(enabled: Bool) async -> Bool {
+        guard notificationPreferencesReadable, !isUpdatingNotificationPreferences else { return false }
+        guard enabled != notificationPreferences.generalEnabled else { return true }
+        isUpdatingNotificationPreferences = true
+        defer { isUpdatingNotificationPreferences = false }
+        let revision = notificationPreferenceGeneration
+        var state: SavedFilterAlertState?
+        if enabled {
+            guard await notificationScheduler.requestPermission() else {
+                notificationStatusMessage = Self.localized("notificationPermissionHelp")
+                return false
+            }
+            let generation = catalogueGeneration
+            let feed = retainedFeedSource == .publicLiveFeed && huntPhase != .offline ? inMemoryFeed : nil
+            let reviewed = reviewedRows, date = now()
+            let baseline: Set<String>? = await Task.detached(priority: .utility) {
+                guard let feed, NamedSearchMatching.isCompleteCatalog(feed, now: date) else { return nil }
+                return Set(Self.alertRows(feed, reviewed: reviewed, now: date).map(\.id))
+            }.value
+            let trusted = generation == catalogueGeneration ? baseline : nil
+            state = SavedFilterAlertState(acknowledgedIDs: trusted ?? [], hasBaseline: trusted != nil, subscriptionID: UUID())
+        }
+        guard !Task.isCancelled, revision == notificationPreferenceGeneration else { return false }
+        var next = notificationPreferences
+        next.general = state
+        return persistNotificationPreferences(next)
+    }
+
     @discardableResult
     func setDailyReminder(enabled: Bool, hour: Int, minute: Int) async -> Bool {
         guard notificationPreferencesReadable, !isUpdatingNotificationPreferences,
@@ -957,7 +1067,11 @@ final class OpportunityStore: ObservableObject {
         var next = notificationPreferences
         if enabled {
             if next.filters[id.uuidString] == nil {
-                next.filters[id.uuidString] = SavedFilterAlertState(acknowledgedIDs: saved.unreadIDs, hasBaseline: saved.hasBaseline)
+                let liveBaseline = retainedFeedSource == .publicLiveFeed && huntPhase != .offline &&
+                    inMemoryFeed != nil && saved.hasBaseline &&
+                    saved.publicationDate == (FeedPublicationRevision.date(from: inMemoryFeed?.publicationRevision)
+                        ?? FeedFreshness.date(from: inMemoryFeed?.meta?.lastUpdated))
+                next.filters[id.uuidString] = SavedFilterAlertState(acknowledgedIDs: saved.knownIDs, hasBaseline: liveBaseline, subscriptionID: UUID())
             }
         } else { next.filters.removeValue(forKey: id.uuidString) }
         return persistNotificationPreferences(next)
@@ -969,62 +1083,170 @@ final class OpportunityStore: ObservableObject {
             notificationStatusMessage = Self.localized("notificationSaveError")
             return false
         }
+        if value.general?.subscriptionID != notificationPreferences.general?.subscriptionID ||
+            value.filters.mapValues(\.subscriptionID) != notificationPreferences.filters.mapValues(\.subscriptionID) {
+            alertDeliveryTask?.cancel()
+        }
         defaults.set(data, forKey: Self.notificationPreferencesKey)
         notificationPreferences = value
         notificationStatusMessage = nil
         return true
     }
 
+    nonisolated private static func alertRows(_ feed: OpportunityListResponse, reviewed: [Opportunity], now: Date) -> [Opportunity] {
+        let restricted = Set(feed.contentRights?.restrictedOpportunityIDs ?? [])
+        return (feed.data + reviewed).filter {
+            $0.isExplicitlyFree && !restricted.contains($0.id) && LocalOpportunitySnapshot.isCurrentlyAvailable($0, on: now)
+        }
+    }
+
+    // Prefer all acknowledged IDs still present in this catalogue. Old entries
+    // fill the remaining bounded history when feeds rotate.
+    private static func boundedAcknowledgments(_ previous: Set<String>, adding ids: Set<String>, current: Set<String>) -> Set<String> {
+        let combined = previous.union(ids)
+        guard combined.count > 20_000 else { return combined }
+        let live = combined.intersection(current)
+        return live.union(combined.subtracting(live).sorted().prefix(20_000 - live.count))
+    }
+
     private func deliverSavedFilterAlerts(from feed: OpportunityListResponse) async {
-        guard !Task.isCancelled, !isDeliveringSavedFilterAlert,
-              notificationPreferencesReadable, !notificationPreferences.filters.isEmpty else { return }
+        guard !Task.isCancelled, !isDeliveringSavedFilterAlert, notificationPreferencesReadable,
+              notificationPreferences.generalEnabled || !notificationPreferences.filters.isEmpty else { return }
         isDeliveringSavedFilterAlert = true
         defer { isDeliveringSavedFilterAlert = false }
-        let snapshotNow = now()
-        let generationAtValidation = catalogueGeneration
-        let valid = await Task.detached(priority: .utility) {
-            NamedSearchMatching.isCompleteCatalog(feed, now: snapshotNow)
-        }.value
-        guard valid, !Task.isCancelled, generationAtValidation == catalogueGeneration else { return }
-        var next = notificationPreferences
-        var pending: [String: Set<String>] = [:]
-        for search in savedSearches {
-            let key = search.id.uuidString
-            guard var state = next.filters[key], search.hasBaseline else { continue }
-            if !state.hasBaseline {
-                // The first healthy snapshot after enabling is a quiet baseline.
-                state.hasBaseline = true
-                state.acknowledgedIDs = search.unreadIDs
-                next.filters[key] = state
-            } else {
-                let ids = search.unreadIDs.subtracting(state.acknowledgedIDs)
-                if !ids.isEmpty { pending[key] = ids }
+
+        let date = now(), generation = catalogueGeneration, searchRevision = namedSearchGeneration
+        let before = notificationPreferences, language = AppLanguage.preferred()
+        guard let publication = FeedPublicationRevision.date(from: feed.publicationRevision)
+                ?? FeedFreshness.date(from: feed.meta?.lastUpdated),
+              before.checkedPublication.map({ publication >= $0 }) ?? true else { return }
+        let enabled = savedSearches.filter { before.filters[$0.id.uuidString] != nil }
+        let supplemental = reviewedRows
+        let worker = Task.detached(priority: .utility) { () -> (rows: [Opportunity], matches: [String: Set<String>])? in
+            guard NamedSearchMatching.isCompleteCatalog(feed, now: date) else { return nil }
+            let rows = Self.alertRows(feed, reviewed: supplemental, now: date)
+            guard rows.count <= 20_000 else { return nil }
+            var matches: [String: Set<String>] = [:]
+            for search in enabled {
+                guard !Task.isCancelled else { return nil }
+                matches[search.id.uuidString] = NamedSearchMatching.ids(for: search.criteria, in: feed,
+                    supplemental: supplemental, language: language, now: date)
+            }
+            return (rows, matches)
+        }
+        let snapshot = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        guard let snapshot, !Task.isCancelled, generation == catalogueGeneration, searchRevision == namedSearchGeneration,
+              notificationPreferences == before else { return }
+
+        var next = before
+        next.checkedPublication = publication
+        let eligible = Set(snapshot.rows.map(\.id))
+        var generalNew: Set<String> = []
+        if var general = next.general {
+            if general.hasBaseline { generalNew = eligible.subtracting(general.acknowledgedIDs) }
+            else {
+                general.hasBaseline = true
+                general.acknowledgedIDs = eligible
+                next.general = general
             }
         }
-        if next != notificationPreferences { guard persistNotificationPreferences(next) else { return } }
-        guard !pending.isEmpty,
-              lastNotificationSentAt.map({ now().timeIntervalSince($0) >= minimumNotificationInterval }) ?? true else { return }
-        let preferencesAtDelivery = notificationPreferences
-        let resetRevision = notificationPreferenceGeneration
-        let criteriaAtDelivery = Dictionary(uniqueKeysWithValues: savedSearches.map { ($0.id.uuidString, $0.criteria) })
-        let count = pending.values.reduce(into: Set<String>()) { $0.formUnion($1) }.count
-        // Generic lock-screen copy never exposes names, ages, community or access
-        // needs from a person's saved filters. Shared matches are counted once.
-        let delivered = await notificationDelivery.deliverNewMatchNotification(
-            title: Self.localized("newOpportunitiesNotificationTitle"),
-            body: Self.localized("savedFilterNotificationBody").replacingOccurrences(of: "{count}", with: "\(count)"))
-        guard delivered, resetRevision == notificationPreferenceGeneration else { return }
-        // Accepted delivery is a fact even if the task was cancelled immediately
-        // afterwards. Persist it so an unrelated edit cannot repeat an alert.
-        recordNotificationSent()
-        next = notificationPreferences
-        for (key, ids) in pending {
-            guard next.filters[key] == preferencesAtDelivery.filters[key],
-                  savedSearches.first(where: { $0.id.uuidString == key })?.criteria == criteriaAtDelivery[key]
-            else { continue }
-            next.filters[key]?.acknowledgedIDs.formUnion(ids)
+        var pending = generalNew
+        for search in enabled {
+            let key = search.id.uuidString
+            guard var state = next.filters[key], let matches = snapshot.matches[key] else { continue }
+            if !state.hasBaseline {
+                state.hasBaseline = true
+                state.acknowledgedIDs = matches
+            } else if state.subscriptionID == nil {
+                // An installed legacy subscription stored acknowledgments only
+                // for unread matches. Carry forward its outstanding matches.
+                state.acknowledgedIDs = Self.boundedAcknowledgments(state.acknowledgedIDs,
+                    adding: matches.subtracting(search.unreadIDs), current: eligible)
+            }
+            if state.subscriptionID == nil { state.subscriptionID = UUID() }
+            next.filters[key] = state
+            pending.formUnion(matches.subtracting(state.acknowledgedIDs))
         }
-        _ = persistNotificationPreferences(next)
+        pending.formIntersection(eligible)
+        pending.subtract(next.deliveredIDs ?? [])
+        // A failed or interrupted attempt keeps its request identity even if
+        // more events arrive before retry. Recheck current opt-ins and eligibility.
+        let retryIDs = Set(next.stagedIDs ?? []).intersection(pending)
+        if !retryIDs.isEmpty { pending = retryIDs }
+        else { next.stagedIDs = nil }
+        if next != before, !persistNotificationPreferences(next) { return }
+        let lastDelivery = [lastNotificationSentAt, next.digest?.generatedAt].compactMap { $0 }.max()
+        guard !pending.isEmpty, lastDelivery.map({ date.timeIntervalSince($0) >= minimumNotificationInterval }) ?? true else { return }
+
+        // Each delivered event appears exactly once. Additional candidates stay
+        // pending for the next eligible refresh rather than disappearing at a cap.
+        let candidates = snapshot.rows.filter { pending.contains($0.id) }
+        var selected: [Opportunity] = []
+        var selectedIDs = Set<String>()
+        func select(_ row: Opportunity) {
+            if selected.count < OpportunityAlertDigest.maximumEntries, selectedIDs.insert(row.id).inserted { selected.append(row) }
+        }
+        // Give every matching saved filter a representative before filling the
+        // summary with other saved matches and then general discoveries.
+        for search in enabled {
+            guard let matches = snapshot.matches[search.id.uuidString], matches.isDisjoint(with: selectedIDs),
+                  let row = candidates.first(where: { matches.contains($0.id) }) else { continue }
+            select(row)
+        }
+        let anySaved = snapshot.matches.values.reduce(into: Set<String>()) { $0.formUnion($1) }
+        for row in candidates where selected.count < OpportunityAlertDigest.maximumEntries && anySaved.contains(row.id) { select(row) }
+        for row in candidates where selected.count < OpportunityAlertDigest.maximumEntries { select(row) }
+        var entries: [OpportunityAlertDigest.Entry] = []
+        for row in selected {
+            var seenNames = Set<String>()
+            let names = enabled.compactMap { search -> String? in
+                guard snapshot.matches[search.id.uuidString]?.contains(row.id) == true,
+                      seenNames.insert(search.name).inserted else { return nil }
+                return search.name
+            }
+            let publicTitle = row.localizedTitle(language: language).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            guard !publicTitle.isEmpty else { continue }
+            entries.append(.init(id: row.id, title: String(publicTitle.prefix(180)), filterNames: names, isGeneral: generalNew.contains(row.id)))
+        }
+        guard !entries.isEmpty else { return }
+        let digest = OpportunityAlertDigest(generatedAt: date, entries: entries)
+        let publicTitles = entries.filter(\.isGeneral).prefix(2).map { String($0.title.prefix(70)) }
+        let key = publicTitles.isEmpty ? "savedFilterNotificationBody" : "eventAlertSummaryCount"
+        var body = Self.localized(key).replacingOccurrences(of: "{count}", with: String(entries.count))
+        if !publicTitles.isEmpty { body += "\n" + publicTitles.joined(separator: " · ") }
+        let ids = entries.map(\.id)
+        guard let identity = try? JSONEncoder().encode(ids.sorted()) else { return }
+        if next.stagedIDs != ids {
+            next.stagedIDs = ids
+            guard persistNotificationPreferences(next) else { return }
+        }
+        let identifier = "new-opportunities-" + FullDescriptionBinding.hashBytes(identity)
+        let resetRevision = notificationPreferenceGeneration
+        let title = Self.localized("newOpportunitiesNotificationTitle"), delivery = notificationDelivery
+        let task = Task { await delivery.deliverNewMatchNotification(identifier: identifier, title: title, body: body) }
+        alertDeliveryTask = task
+        let accepted = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        alertDeliveryTask = nil
+        guard accepted, resetRevision == notificationPreferenceGeneration else { return }
+
+        let sent = Set(ids)
+        var receipt = notificationPreferences
+        // Save the digest and its acknowledgments in one preferences record.
+        receipt.digest = digest
+        receipt.stagedIDs = nil
+        receipt.deliveredIDs = Array((ids + (receipt.deliveredIDs ?? []).filter { !sent.contains($0) }).prefix(20_000))
+        if var general = receipt.general, general.subscriptionID == next.general?.subscriptionID {
+            general.acknowledgedIDs = Self.boundedAcknowledgments(general.acknowledgedIDs, adding: sent.intersection(generalNew), current: eligible)
+            receipt.general = general
+        }
+        for search in enabled {
+            let key = search.id.uuidString
+            guard var state = receipt.filters[key], state.subscriptionID == next.filters[key]?.subscriptionID,
+                  let matches = snapshot.matches[key] else { continue }
+            state.acknowledgedIDs = Self.boundedAcknowledgments(state.acknowledgedIDs, adding: sent.intersection(matches), current: eligible)
+            receipt.filters[key] = state
+        }
+        if persistNotificationPreferences(receipt) { recordNotificationSent(at: date) }
     }
 
     private func apply(_ response: OpportunityListResponse, source: DataSource) {
@@ -1042,13 +1264,28 @@ final class OpportunityStore: ObservableObject {
         }
     }
 
+    /// Search the installed catalogue and persist the committed selection.
+    /// With no local catalogue, the existing refresh path supplies one.
+    func applyBrowseSelection(cache context: ModelContext?) async {
+        if inMemoryFeed == nil && !AppLaunchConfiguration.isScreenshotCapture {
+            await refresh(cache: context)
+            return
+        }
+        let selection = NamedSearchCriteria(query: query, mode: mode, filters: filters)
+        await previewCurrentFilters()
+        guard !Task.isCancelled, !AppLaunchConfiguration.isScreenshotCapture,
+              selection == NamedSearchCriteria(query: query, mode: mode, filters: filters)
+        else { return }
+        persistCurrentHunt(in: context)
+    }
+
     /// Capture sessions use app-owned samples and must never fetch a live feed.
-    /// Normal browsing continues to refresh after filters are applied.
+    /// Production persists the selected criteria against the local catalogue.
     func applyFilterSelection(cache context: ModelContext?, screenshotCapture: Bool = AppLaunchConfiguration.isScreenshotCapture) async {
         if screenshotCapture {
             await previewCurrentFilters()
         } else {
-            await refresh(cache: context)
+            await applyBrowseSelection(cache: context)
         }
     }
 
@@ -1189,6 +1426,7 @@ final class OpportunityStore: ObservableObject {
                 record.leadership = filters.leadership
                 record.requiredSupportRawValue = SavedHuntRecord.encodeRequiredSupport(filters.requiredSupport)
                 record.includeSupportOnRequestRawValue = filters.includeSupportOnRequest
+                record.programSourceRawValue = filters.programSource.rawValue
                 record.updatedAt = now()
             } else {
                 context.insert(SavedHuntRecord(cacheKey: huntKey, query: query, mode: mode, filters: filters, updatedAt: now()))
@@ -1283,7 +1521,7 @@ final class OpportunityStore: ObservableObject {
         }
         await applyBundledSnapshotIfNeeded()
         if let inMemoryFeed {
-            seedKnownIDsIfNeeded(with: inMemoryFeed.data)
+            seedKnownIDsIfNeeded(with: inMemoryFeed.data + reviewedRows)
         }
 
         return defaults.stringArray(forKey: knownIDsKey)?.isEmpty == false
@@ -1304,6 +1542,7 @@ final class OpportunityStore: ObservableObject {
     private func responseForCurrentHunt(from response: OpportunityListResponse) async -> OpportunityListResponse {
         while true {
             let feed = inMemoryFeed ?? response
+            let catalogue = feed.data + reviewedRows
             let generation = catalogueGeneration
             let snapshotQuery = query
             let snapshotMode = mode
@@ -1326,9 +1565,9 @@ final class OpportunityStore: ObservableObject {
             let result = await Task.detached(priority: .userInitiated) {
                 let index = snapshotQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? cachedIndex
-                    : cachedIndex ?? LocalOpportunitySnapshot.prepareSearchIndex(feed.data, displayLanguage: snapshotLanguage, overlay: overlay, feedSHA256: feedSHA, now: snapshotNow)
+                    : cachedIndex ?? LocalOpportunitySnapshot.prepareSearchIndex(catalogue, displayLanguage: snapshotLanguage, overlay: overlay, feedSHA256: feedSHA, now: snapshotNow)
                 let filtered = LocalOpportunitySnapshot.filter(
-                    feed.data, query: snapshotQuery, mode: snapshotMode,
+                    catalogue, query: snapshotQuery, mode: snapshotMode,
                     filters: snapshotFilters, displayLanguage: snapshotLanguage, now: snapshotNow,
                     preparedSearchIndex: index, preparedOverlay: overlay, currentFeedSHA256: feedSHA
                 )
@@ -1383,9 +1622,10 @@ final class OpportunityStore: ObservableObject {
         let revision = namedSearchGeneration
         let snapshotNow = now()
         let language = AppLanguage.preferred()
+        let supplemental = reviewedRows
         let matches: Set<String>? = await Task.detached(priority: .userInitiated) {
             guard let feed, NamedSearchMatching.isCompleteCatalog(feed, now: snapshotNow) else { return nil }
-            return NamedSearchMatching.ids(for: criteria, in: feed, language: language, now: snapshotNow)
+            return NamedSearchMatching.ids(for: criteria, in: feed, supplemental: supplemental, language: language, now: snapshotNow)
         }.value
         guard !Task.isCancelled, generation == catalogueGeneration, revision == namedSearchGeneration else { return false }
         var next = savedSearches
@@ -1402,7 +1642,7 @@ final class OpportunityStore: ObservableObject {
         activeSavedSearchID = saved.id
         if savedFilterAlertsEnabled(saved.id) {
             var preferences = notificationPreferences
-            preferences.filters[saved.id.uuidString] = SavedFilterAlertState(acknowledgedIDs: saved.unreadIDs, hasBaseline: saved.hasBaseline)
+            preferences.filters[saved.id.uuidString] = SavedFilterAlertState(acknowledgedIDs: saved.knownIDs, hasBaseline: saved.hasBaseline, subscriptionID: UUID())
             _ = persistNotificationPreferences(preferences)
         }
         return true
@@ -1480,8 +1720,9 @@ final class OpportunityStore: ObservableObject {
         let generation = catalogueGeneration
         let snapshotNow = now()
         let language = AppLanguage.preferred()
+        let supplemental = reviewedRows
         let worker = Task.detached(priority: .utility) {
-            NamedSearchMatching.reconcile(snapshots, with: feed, language: language, now: snapshotNow)
+            NamedSearchMatching.reconcile(snapshots, with: feed, supplemental: supplemental, language: language, now: snapshotNow)
         }
         let next = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
 #if DEBUG

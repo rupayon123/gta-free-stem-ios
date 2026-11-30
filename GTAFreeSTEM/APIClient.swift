@@ -48,6 +48,137 @@ enum ListingTranslationSegmentation {
     }
 }
 
+/// Identify substantial language changes before applying the same-language shortcut.
+/// Indices stay in the original string, including punctuation, spaces and line breaks.
+enum ListingLanguagePassages {
+    struct Passage: Sendable {
+        let source: String
+        let language: String
+    }
+
+    enum DetectionError: Error { case workLimit, unidentifiedScript }
+
+    // Keep Han, kana and hangul together. A mixture is routine in Japanese or Korean.
+    // The other groups cover the app's writing systems and common provider languages.
+    private static let scripts: [(characters: String, codes: [String])] = [
+        (#"\p{Latin}"#, ["Latn"]),
+        (#"\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Bopomofo}"#, ["Hans", "Hant", "Jpan", "Kore"]),
+        (#"\p{Arabic}"#, ["Arab"]), (#"\p{Gurmukhi}"#, ["Guru"]), (#"\p{Tamil}"#, ["Taml"]),
+        (#"\p{Devanagari}"#, ["Deva"]), (#"\p{Gujarati}"#, ["Gujr"]), (#"\p{Bengali}"#, ["Beng"]),
+        (#"\p{Cyrillic}"#, ["Cyrl"]), (#"\p{Greek}"#, ["Grek"]), (#"\p{Hebrew}"#, ["Hebr"])
+    ]
+    private static let scriptRuns = try! NSRegularExpression(pattern: scripts.map {
+        "([\($0.characters)][\($0.characters)\\p{M}\\p{P}\\p{N}\\p{S}\\s]*)"
+    }.joined(separator: "|"))
+
+    static func mixed(in text: String, primary: String) throws -> [Passage]? {
+        try Task.checkCancellation()
+        guard text.utf8.count <= 100_000 else { throw DetectionError.workLimit }
+        guard !text.isEmpty else { return nil }
+        let string = text as NSString
+        var starts = [0], sectionScripts: [Int] = [], examined = 0
+        scriptRuns.enumerateMatches(in: text, range: NSRange(location: 0, length: string.length)) { match, _, stop in
+            if Task.isCancelled { stop.pointee = true; return }
+            guard let match else { return }
+            examined += 1
+            if examined > 512 { stop.pointee = true; return }
+            guard let script = (1..<match.numberOfRanges).first(where: { match.range(at: $0).location != NSNotFound })
+            else { return }
+            let fragment = string.substring(with: match.range)
+            // Allow short borrowed names like “Google” inside a longer Chinese passage.
+            let letters = fragment.unicodeScalars.lazy.filter { CharacterSet.letters.contains($0) }
+            let minimum: Int
+            switch script {
+            case 2: minimum = 5
+            case 1 where !sectionScripts.isEmpty && sectionScripts.last != 1: minimum = 24
+            default: minimum = 12
+            }
+            guard letters.prefix(minimum).count >= minimum else { return }
+            if sectionScripts.last != script {
+                if !sectionScripts.isEmpty { starts.append(match.range.location) }
+                sectionScripts.append(script)
+            }
+        }
+        try Task.checkCancellation()
+        var mixedEvidence = sectionScripts.count > 1
+        guard examined <= 512, starts.count <= 32 else {
+            throw mixedEvidence ? DetectionError.unidentifiedScript : DetectionError.workLimit
+        }
+        starts.append(string.length)
+
+        let recognizer = NLLanguageRecognizer()
+        var hypotheses: [String: (language: String?, confidence: Double)] = [:]
+        func recognize(_ source: Substring, confidence: Double) throws -> String? {
+            let sample = source.prefix(8_000).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let result = hypotheses[sample] { return result.confidence >= confidence ? result.language : nil }
+            guard hypotheses.count < 96 else {
+                throw mixedEvidence ? DetectionError.unidentifiedScript : DetectionError.workLimit
+            }
+            recognizer.reset()
+            recognizer.processString(sample)
+            let language = recognizer.dominantLanguage
+            let probability = language.flatMap { recognizer.languageHypotheses(withMaximum: 1)[$0] } ?? 0
+            hypotheses[sample] = (language?.rawValue, probability)
+            return probability >= confidence ? language?.rawValue : nil
+        }
+
+        var passages: [Passage] = [], pending = "", pendingLanguage: String?
+        func append(_ part: Substring, language: String) {
+            if language != primary { mixedEvidence = true }
+            if let previous = pendingLanguage, previous != language {
+                passages.append(Passage(source: pending, language: previous))
+                pending = ""
+            }
+            pendingLanguage = language
+            pending.append(contentsOf: part)
+        }
+
+        var sentenceCount = 0
+        let tokenizer = NLTokenizer(unit: .sentence)
+        for index in 0..<(starts.count - 1) {
+            try Task.checkCancellation()
+            let section = string.substring(with: NSRange(location: starts[index], length: starts[index + 1] - starts[index]))
+            let base: String
+            if starts.count > 2 {
+                let codes = scripts[sectionScripts[index] - 1].codes
+                if let detected = try recognize(section[...], confidence: 0.75),
+                   let script = Locale.Language(identifier: detected).script?.identifier, codes.contains(script) {
+                    base = detected
+                } else if let script = Locale.Language(identifier: primary).script?.identifier, codes.contains(script) {
+                    // A title made of proper names can be ambiguous. Its existing field/body
+                    // hint is usable for this passage when it uses the same writing system.
+                    base = primary
+                } else { throw DetectionError.unidentifiedScript }
+            } else { base = primary }
+
+            tokenizer.string = section
+            var ends: [String.Index] = []
+            tokenizer.enumerateTokens(in: section.startIndex..<section.endIndex) { range, _ in
+                sentenceCount += 1
+                guard sentenceCount <= 512 else { return false }
+                ends.append(range.upperBound)
+                return !Task.isCancelled
+            }
+            if sentenceCount <= 512 && ends.last != section.endIndex { ends.append(section.endIndex) }
+            var cursor = section.startIndex
+            for end in ends {
+                try Task.checkCancellation()
+                let sentence = section[cursor..<end]
+                let letters = sentence.unicodeScalars.lazy.filter { CharacterSet.letters.contains($0) }
+                // A short proper name or product label gives weak sentence-level evidence.
+                let alternate = ends.count > 1 && letters.prefix(24).count == 24
+                    ? try recognize(sentence, confidence: 0.95) : nil
+                append(sentence, language: letters.isEmpty ? (pendingLanguage ?? base) : (alternate ?? base))
+                cursor = end
+            }
+            if sentenceCount > 512 { throw mixedEvidence ? DetectionError.unidentifiedScript : DetectionError.workLimit }
+        }
+        guard !passages.isEmpty, let pendingLanguage else { return nil }
+        passages.append(Passage(source: pending, language: pendingLanguage))
+        return passages
+    }
+}
+
 struct ListingTranslationPlan: Sendable {
     struct Part: Sendable {
         let fieldIndex: Int
@@ -70,7 +201,20 @@ struct ListingTranslationPlan: Sendable {
             let chunks: [String]
             if input.field == "description" && input.source.utf8.count > 512 {
                 guard let split = ListingTranslationSegmentation.split(input.source) else { return nil }
-                chunks = split
+                if count + split.count > maxRequests {
+                    // Pack adjacent pieces without losing text when individual
+                    // sentences would exceed the existing request budget.
+                    var packed: [String] = [], current = ""
+                    for part in split {
+                        if !current.isEmpty, current.utf8.count + part.utf8.count > 512 {
+                            packed.append(current)
+                            current = ""
+                        }
+                        current += part
+                    }
+                    if !current.isEmpty { packed.append(current) }
+                    chunks = packed
+                } else { chunks = split }
             } else { chunks = [input.source] }
             guard chunks.joined().utf8.elementsEqual(input.source.utf8) else { return nil }
             let parts = chunks.enumerated().map { Part(fieldIndex: index, ordinal: $0.offset, source: $0.element) }
@@ -468,6 +612,10 @@ struct ListingTranslationBatch: Sendable {
     let target: String
     let sourceLanguage: String
     let inputs: [ListingTranslationInput]
+    // A mixed field submits one source language at a time. Demand and cache
+    // identity always belong to the original, complete provider field.
+    var mixedField: ListingTranslationInput? = nil
+    var demandedInputs: [ListingTranslationInput] { mixedField.map { [$0] } ?? inputs }
 }
 
 @MainActor

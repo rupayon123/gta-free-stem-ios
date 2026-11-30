@@ -827,6 +827,7 @@ struct FrontendLayoutReview: View {
                 ? await store.prepareMacTranslationReplay() : await store.prepareScreenshotSnapshot()
             guard prepared else { return }
             if screen == "home-saved" { await store.prepareNamedSearchLayoutReview() }
+            if screen == "event-alerts" { store.prepareNotificationDigestLayoutReview() }
             if screen == "saved" {
                 // The query and fixture must share the retained main context.
                 // A temporary context resets its registered models on deinit.
@@ -854,6 +855,8 @@ struct FrontendLayoutReview: View {
             if ready {
                 if screen == "calendar", let sample = store.opportunities.first {
                     NavigationStack { OpportunityDetailView(opportunity: sample) }
+                } else if screen == "event-alerts" {
+                    OpportunityAlertsSheet()
                 } else {
                     ContentView()
                 }

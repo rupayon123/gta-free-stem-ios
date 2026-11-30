@@ -50,9 +50,31 @@ final class SessionStore: ObservableObject {
     private var translationStates: [ListingTranslationKey: ListingTranslationState] = [:]
     private var translationResultOrder: [ListingTranslationKey] = []
     private var activeTranslationBatch: UUID?
-    private enum SourceDetection: Sendable { case language(String), unavailable }
+    private enum SourceDetection: Sendable {
+        case language(String), unverified(String), mixed([ListingLanguagePassages.Passage]), unavailable
+
+        var retainedPassageBytes: Int {
+            guard case .mixed(let passages) = self else { return 0 }
+            return passages.reduce(0) { $0 + $1.source.utf8.count }
+        }
+    }
+    private struct MixedTranslation {
+        let original: ListingTranslationInput
+        let passages: [ListingLanguagePassages.Passage]
+        var index = 0
+        var assembled = ""
+
+        mutating func copyTargetPassages(target: String) {
+            while index < passages.count, SessionStore.translationLanguagesMatch(passages[index].language, target) {
+                assembled += passages[index].source
+                index += 1
+            }
+        }
+    }
+    private var mixedTranslation: MixedTranslation?
     private var sourceDetectionCache: [ListingTranslationKey: SourceDetection] = [:]
     private var sourceDetectionOrder: [ListingTranslationKey] = []
+    private var sourceDetectionBytes = 0
     private var smallSourceBundle: SourceBoundSmallTranslations?
     private var smallSourceBundleLoaded = false
     private var smallSourceBundleTask: Task<SourceBoundSmallTranslations?, Never>?
@@ -350,15 +372,7 @@ extension SessionStore {
     func translationState(for input: ListingTranslationInput) -> ListingTranslationState {
         if input.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .original }
         if smallSourceText(input) != nil { return .translated }
-#if canImport(Translation)
-        if #available(iOS 18.0, macCatalyst 26.0, *) {
-            return translationStates[input.key(target: language.localeIdentifier)] ?? .waiting
-        }
-#endif
-        if let source = Self.detectTranslationSource(input), Self.translationLanguagesMatch(source, language.localeIdentifier) {
-            return .original
-        }
-        return .unavailable
+        return translationStates[input.key(target: language.localeIdentifier)] ?? .waiting
     }
 
     func retryTranslations() {
@@ -374,6 +388,7 @@ extension SessionStore {
 
     private func translationLanguageChanged() {
         activeTranslationBatch = nil
+        mixedTranslation = nil
         for key in Array(translationStates.keys) where translationStates[key] == .waiting {
             translationStates.removeValue(forKey: key)
         }
@@ -400,20 +415,29 @@ extension SessionStore {
         }
         let missing = inputs.filter { sourceDetectionCache[$0.key(target: "source-detection")] == nil }
         if !missing.isEmpty {
-            let detected = await Task.detached(priority: .userInitiated) {
-                missing.map { input -> (ListingTranslationKey, SourceDetection) in
-                    let result = Self.detectTranslationSource(input).map(SourceDetection.language) ?? .unavailable
-                    return (input.key(target: "source-detection"), result)
+            let task = Task.detached(priority: .userInitiated) {
+                var detections: [(ListingTranslationKey, SourceDetection)] = []
+                for input in missing {
+                    if Task.isCancelled { break }
+                    detections.append((input.key(target: "source-detection"), Self.classifySource(input)))
                 }
-            }.value
+                return detections
+            }
+            let detected = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
             guard !Task.isCancelled, revision == translationWorkRevision, target == language.localeIdentifier else { return false }
             for (key, result) in detected {
-                sourceDetectionCache[key] = result
-                sourceDetectionOrder.removeAll { $0 == key }
-                sourceDetectionOrder.append(key)
+                let previous = sourceDetectionCache.updateValue(result, forKey: key)
+                sourceDetectionBytes += result.retainedPassageBytes - (previous?.retainedPassageBytes ?? 0)
             }
-            while sourceDetectionOrder.count > 256 {
-                sourceDetectionCache.removeValue(forKey: sourceDetectionOrder.removeFirst())
+            // Protect this batch of at most twelve 100 kB fields while evicting
+            // older detections. Otherwise a cached field could evict its peer.
+            let current = inputs.map { $0.key(target: "source-detection") }
+            let currentKeys = Set(current)
+            sourceDetectionOrder.removeAll { currentKeys.contains($0) }
+            sourceDetectionOrder.append(contentsOf: current)
+            while sourceDetectionOrder.count > 256 || sourceDetectionBytes > 1_200_000 {
+                let removed = sourceDetectionCache.removeValue(forKey: sourceDetectionOrder.removeFirst())
+                sourceDetectionBytes -= removed?.retainedPassageBytes ?? 0
             }
         }
         return !Task.isCancelled && revision == translationWorkRevision && target == language.localeIdentifier
@@ -421,13 +445,14 @@ extension SessionStore {
 
     func nextTranslationBatch(allowSynchronousDetection: Bool = true) -> ListingTranslationBatch? {
         guard activeTranslationBatch == nil else { return nil }
+        if let mixedTranslation { return activateMixedPassage(mixedTranslation) }
         var seen = Set<ListingTranslationKey>()
         var selected: [ListingTranslationInput] = []
         var sourceLanguage: String?
         var bytes = 0
         let target = language.localeIdentifier
         var examined = 0
-        for demand in translationDemands.values.sorted(by: {
+        demands: for demand in translationDemands.values.sorted(by: {
             $0.priority == $1.priority ? $0.order < $1.order : $0.priority > $1.priority
         }) {
             for input in demand.inputs {
@@ -437,14 +462,35 @@ extension SessionStore {
                 guard examined <= 12 else { break }
                 let cached = sourceDetectionCache[input.key(target: "source-detection")]
                 guard let detection = cached ?? (allowSynchronousDetection
-                    ? (Self.detectTranslationSource(input).map(SourceDetection.language) ?? .unavailable)
+                    ? Self.classifySource(input)
                     : nil) else {
                     translationWorkRevision &+= 1
                     return nil
                 }
-                guard case .language(let source) = detection else {
+                let source: String
+                switch detection {
+                case .unavailable:
                     rememberTranslation(.unavailable, key: key)
                     continue
+                case .unverified(let primary) where Self.translationLanguagesMatch(primary, target):
+                    // The bounded scan did not establish that the entire field
+                    // is already in the selected language.
+                    rememberTranslation(.unavailable, key: key)
+                    continue
+                case .mixed(let passages):
+                    // Finish the preceding ordinary batch first. A mixed field
+                    // owns the worker until its complete result can be published.
+                    if !selected.isEmpty { break demands }
+                    var mixed = MixedTranslation(original: input, passages: passages)
+                    mixed.copyTargetPassages(target: target)
+                    guard mixed.index < passages.count else {
+                        rememberTranslation(.original, key: key)
+                        continue
+                    }
+                    mixedTranslation = mixed
+                    return activateMixedPassage(mixed)
+                case .language(let detected), .unverified(let detected):
+                    source = detected
                 }
                 if Self.translationLanguagesMatch(source, target) {
                     rememberTranslation(.original, key: key)
@@ -470,20 +516,49 @@ extension SessionStore {
         return batch
     }
 
+    private func activateMixedPassage(_ mixed: MixedTranslation) -> ListingTranslationBatch {
+        let passage = mixed.passages[mixed.index]
+        let original = mixed.original
+        let input = ListingTranslationInput(listingID: original.listingID, field: original.field, source: passage.source)
+        let target = language.localeIdentifier
+        let batch = ListingTranslationBatch(id: UUID(), target: target, sourceLanguage: passage.language, inputs: [input], mixedField: original)
+        activeTranslationBatch = batch.id
+        translationStates[original.key(target: target)] = .waiting
+        return batch
+    }
+
     func isTranslationBatchDemanded(_ batch: ListingTranslationBatch) -> Bool {
         guard activeTranslationBatch == batch.id, language.localeIdentifier == batch.target else { return false }
         let demanded = Set(translationDemands.values.flatMap(\.inputs).map { $0.key(target: batch.target) })
-        return batch.inputs.contains { demanded.contains($0.key(target: batch.target)) }
+        return batch.demandedInputs.contains { demanded.contains($0.key(target: batch.target)) }
     }
 
     func finishTranslationBatch(_ batch: ListingTranslationBatch, results: [String: String], failure: ListingTranslationState? = nil) {
         guard activeTranslationBatch == batch.id, language.localeIdentifier == batch.target else { return }
         activeTranslationBatch = nil
         let demanded = Set(translationDemands.values.flatMap(\.inputs).map { $0.key(target: batch.target) })
-        for (index, input) in batch.inputs.enumerated() {
+        var completed = results
+        if let original = batch.mixedField {
+            let key = original.key(target: batch.target)
+            if var mixed = mixedTranslation, demanded.contains(key), let piece = results["0"],
+               !piece.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               mixed.assembled.utf8.count + piece.utf8.count <= 600_000 {
+                mixed.assembled += piece
+                mixed.index += 1
+                mixed.copyTargetPassages(target: batch.target)
+                if mixed.index < mixed.passages.count, mixed.assembled.utf8.count <= 600_000 {
+                    mixedTranslation = mixed
+                    translationWorkRevision &+= 1
+                    return
+                }
+                completed = ["0": mixed.assembled]
+            } else { completed = [:] }
+            mixedTranslation = nil
+        }
+        for (index, input) in batch.demandedInputs.enumerated() {
             let key = input.key(target: batch.target)
             guard demanded.contains(key) else { translationStates.removeValue(forKey: key); continue }
-            if let text = results[String(index)], !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            if let text = completed[String(index)], !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                text.utf8.count <= 600_000 {
                 translationValues[key] = text
                 rememberTranslation(.translated, key: key)
@@ -498,7 +573,8 @@ extension SessionStore {
     func abandonTranslationBatch(_ batch: ListingTranslationBatch) {
         guard activeTranslationBatch == batch.id else { return }
         activeTranslationBatch = nil
-        for input in batch.inputs where translationStates[input.key(target: batch.target)] == .waiting {
+        if batch.mixedField != nil { mixedTranslation = nil }
+        for input in batch.demandedInputs where translationStates[input.key(target: batch.target)] == .waiting {
             translationStates.removeValue(forKey: input.key(target: batch.target))
         }
         translationWorkRevision &+= 1
@@ -529,8 +605,27 @@ extension SessionStore {
     }
 
     private func pruneUndemandedTranslationStates() {
-        let keep = demandedTranslationKeys().union(translationResultOrder)
+        let demanded = demandedTranslationKeys()
+        if let mixed = mixedTranslation, activeTranslationBatch == nil,
+           !demanded.contains(mixed.original.key(target: language.localeIdentifier)) { mixedTranslation = nil }
+        let keep = demanded.union(translationResultOrder)
         translationStates = translationStates.filter { keep.contains($0.key) }
+    }
+
+    nonisolated private static func classifySource(_ input: ListingTranslationInput) -> SourceDetection {
+        guard let primary = detectTranslationSource(input) else { return .unavailable }
+        if input.field == "title" || input.field == "description" {
+            do {
+                if let passages = try ListingLanguagePassages.mixed(in: input.source, primary: primary) {
+                    return .mixed(passages)
+                }
+            } catch ListingLanguagePassages.DetectionError.workLimit {
+                // No conflicting language was established. Keep the whole
+                // field eligible for the usual source-to-target translation.
+                return .unverified(primary)
+            } catch { return .unavailable }
+        }
+        return .language(primary)
     }
 
     nonisolated static func detectTranslationSource(_ input: ListingTranslationInput) -> String? {
@@ -578,20 +673,35 @@ extension SessionStore {
     }
 }
 
-#if canImport(Translation)
 struct ListingTranslationHost: View {
     @EnvironmentObject private var session: SessionStore
     var body: some View {
-        ZStack {
-            Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+        Group {
+#if canImport(Translation)
             if #available(iOS 18.0, macCatalyst 26.0, *) {
                 ActiveListingTranslationHost().id(session.language)
-            }
+            } else { unavailableHost }
+#else
+            unavailableHost
+#endif
         }
         .task { await session.prepareSmallSourceTranslations() }
     }
+
+    // On older systems the same background classification distinguishes
+    // original text from a field that needs an unavailable translation pair.
+    private var unavailableHost: some View {
+        Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+            .task(id: session.translationWorkRevision) {
+                await session.prepareSmallSourceTranslations()
+                guard !Task.isCancelled, await session.prepareTranslationDetections(),
+                      let batch = session.nextTranslationBatch(allowSynchronousDetection: false) else { return }
+                session.finishTranslationBatch(batch, results: [:], failure: .unavailable)
+            }
+    }
 }
 
+#if canImport(Translation)
 @available(iOS 18.0, macCatalyst 26.0, *)
 private struct ActiveListingTranslationHost: View {
     @EnvironmentObject private var session: SessionStore
@@ -732,11 +842,6 @@ private struct ActiveListingTranslationHost: View {
             batch = nil
         }
     }
-}
-#else
-struct ListingTranslationHost: View {
-    @EnvironmentObject private var session: SessionStore
-    var body: some View { Color.clear.frame(width: 0, height: 0).task { await session.prepareSmallSourceTranslations() } }
 }
 #endif
 

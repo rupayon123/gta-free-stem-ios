@@ -83,6 +83,247 @@ final class HighSchoolJourneys: XCTestCase {
         let choice = app.buttons.matching(NSPredicate(format: "label == %@", value)).firstMatch
         XCTAssertTrue(choice.waitForExistence(timeout: 5), value); choice.tap()
     }
+    func test22LiveSearchFiltersAndClearsWithoutSubmitting() {
+        app.launchArguments = ["-frontend-layout-review", "-review-screen", "home",
+                               "-review-language", "en", "-screenshot-mode"]
+        app.launch()
+        capture("home")
+        tap("tab-browse")
+        let solarRobot = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Details: Sample: Build a Solar Robot")).firstMatch
+        let familyStudio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Details: Sample: Family Space Design Studio")).firstMatch
+        XCTAssertTrue(solarRobot.waitForExistence(timeout: 15))
+        capture("browse")
+        let query = app.textFields["browse-query"]
+        XCTAssertTrue(query.isHittable)
+        query.tap()
+        query.typeText("no matching activity 7902")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: solarRobot)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 7), .completed)
+        capture("search-no-results")
+        app.buttons["browse-query-clear"].tap()
+        XCTAssertTrue(solarRobot.waitForExistence(timeout: 10))
+        XCTAssertTrue(familyStudio.exists)
+        tap("browse-filters")
+        XCTAssertTrue(element("filter-query").waitForExistence(timeout: 5))
+        capture("filter")
+        tap("done-filters")
+        XCTAssertTrue(element("tab-browse").waitForExistence(timeout: 5))
+    }
+
+    func test27EventAlertSummaryShowsOverlapOnceAndOpensDetails() {
+        app.launchArguments = ["-frontend-layout-review", "-review-screen", "event-alerts", "-review-language", "en"]
+        app.launch()
+        let summary = element("latest-event-summary")
+        XCTAssertTrue(summary.waitForExistence(timeout: 15))
+        XCTAssertTrue(summary.label.contains("New free events: 1"))
+        XCTAssertEqual(app.switches["general-event-alert-toggle"].value as? String, "0")
+        tap("latest-event-summary")
+
+        let matches = app.buttons.matching(identifier: "alert-event-sample-solar-robot")
+        XCTAssertTrue(matches.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(matches.count, 1)
+        let row = matches.element
+        XCTAssertTrue(row.label.contains("New find"))
+        XCTAssertTrue(row.label.contains("Robotics club"))
+        XCTAssertTrue(row.label.contains("Weekend picks"))
+        capture("alerts-overlapping-event-summary")
+        row.tap()
+        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Sample: Build a Solar Robot"].exists)
+        capture("alerts-matched-event-details")
+    }
+
+    func test26BrowseSoftwareKeyboardAndFooterClearance() {
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_CA"]
+        app.launch()
+        let footer = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab-'")).firstMatch
+        XCTAssertTrue(footer.waitForExistence(timeout: 25))
+        tap("tab-browse")
+        let query = app.textFields["browse-query"]
+        reveal(query)
+        let clear = app.buttons["browse-query-clear"]
+        if clear.exists { clear.tap() }
+        query.tap()
+        let text = "zzqzx7902"
+        query.typeText(text)
+        XCTAssertEqual(query.value as? String, text)
+
+        let keyboard = app.keyboards.firstMatch
+        let letter = keyboard.keys.matching(NSPredicate(format: "label ==[c] %@", "q")).firstMatch
+        XCTAssertTrue(letter.waitForExistence(timeout: 5) && letter.isHittable, "Show the English software keyboard on the QA iPhone.")
+        XCTAssertTrue(keyboard.frame.contains(letter.frame))
+        XCTAssertFalse(footer.exists)
+        XCTAssertTrue(query.isHittable)
+        XCTAssertGreaterThanOrEqual(query.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertLessThanOrEqual(query.frame.maxY, keyboard.frame.minY)
+
+        func captureScreen(_ name: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        captureScreen("browse-query-software-keyboard")
+
+        let scroll = app.scrollViews.containing(.textField, identifier: "browse-query").firstMatch
+        XCTAssertTrue(scroll.exists)
+        func scrollForwardToShow(_ item: XCUIElement, above lowerEdge: CGFloat) {
+            let top = max(scroll.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+            let bottom = min(scroll.frame.maxY, lowerEdge)
+            XCTAssertGreaterThan(bottom, top)
+            let viewport = CGRect(x: scroll.frame.minX, y: top, width: scroll.frame.width, height: bottom - top)
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let x = viewport.midX - app.frame.minX
+            let high = origin.withOffset(CGVector(dx: x, dy: top - app.frame.minY + viewport.height * 0.2))
+            let low = origin.withOffset(CGVector(dx: x, dy: bottom - app.frame.minY - viewport.height * 0.2))
+            for _ in 0..<8 {
+                if item.exists && item.isHittable && viewport.contains(item.frame) { return }
+                low.press(forDuration: 0.05, thenDragTo: high)
+            }
+            XCTAssertTrue(item.exists && item.isHittable && viewport.contains(item.frame), "The complete control must fit inside the visible scroll area.")
+        }
+        let noMatches = app.staticTexts["No opportunities match these filters."].firstMatch
+        scrollForwardToShow(noMatches, above: keyboard.frame.minY)
+        XCTAssertTrue(letter.isHittable)
+        XCTAssertFalse(footer.exists)
+        captureScreen("browse-empty-above-software-keyboard")
+
+        app.typeText(XCUIKeyboardKey.return.rawValue)
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+        XCTAssertTrue(footer.waitForExistence(timeout: 5) && footer.isHittable)
+        XCTAssertEqual(query.value as? String, text)
+        XCTAssertLessThanOrEqual(scroll.frame.maxY, footer.frame.minY)
+        scrollForwardToShow(app.buttons["Reset"], above: scroll.frame.maxY)
+        captureScreen("browse-empty-footer-restored")
+    }
+
+    func test23RealCatalogueHomeBrowseAndMap() {
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_CA"]
+        let start = Date()
+        app.launch()
+        XCTAssertTrue(app.buttons["tab-home"].waitForExistence(timeout: 25))
+        print("HOME_SHELL_WALL_SECONDS \(Date().timeIntervalSince(start))")
+        XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch.exists)
+        capture("real-home")
+        let browseAll = app.buttons["home-browse-all"]
+        XCTAssertTrue(browseAll.isHittable, "The primary Home action must be available without scrolling")
+        browseAll.tap()
+        XCTAssertTrue(app.textFields["browse-query"].waitForExistence(timeout: 10))
+        capture("real-browse")
+        let map = app.buttons["Map"].firstMatch
+        reveal(map)
+        XCTAssertTrue(map.isHittable)
+        map.tap()
+        let locations = element("map-show-locations")
+        XCTAssertTrue(locations.waitForExistence(timeout: 25))
+        reveal(locations, swipeX: 0.02)
+        capture("real-map")
+        let fallback = element("map-list-fallback")
+        reveal(fallback, swipeX: 0.02)
+        fallback.tap()
+        XCTAssertTrue(app.buttons["List"].firstMatch.isSelected)
+    }
+
+    func test24ReviewedOrganizerShortcutFindsDatedVirtualEvent() throws {
+        let reviewEnd = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-01-13T23:00:00Z"))
+        try XCTSkipIf(Date() >= reviewEnd, "The November reviewed event tranche has ended")
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_CA"]
+        app.launch()
+        XCTAssertTrue(app.buttons["tab-home"].waitForExistence(timeout: 30))
+        let organizer = "University Health Network STEM Pathways"
+        let shortcut = app.buttons[organizer]
+        reveal(shortcut)
+        XCTAssertTrue(shortcut.isHittable)
+        capture("reviewed-provider-shortcuts")
+        shortcut.tap()
+
+        let query = app.textFields["browse-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 10))
+        XCTAssertEqual(query.value as? String, organizer)
+        let listing = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "Details: STEM Talks: Neuroscience"
+        )).firstMatch
+        reveal(listing)
+        XCTAssertTrue(listing.isHittable)
+        capture("reviewed-uhn-results")
+        listing.tap()
+
+        let description = app.staticTexts["listing-full-description"]
+        XCTAssertTrue(description.waitForExistence(timeout: 10))
+        XCTAssertTrue(description.label.contains("grades 7–12"))
+        XCTAssertTrue(app.links["Open program page"].exists)
+        capture("reviewed-uhn-detail")
+        back()
+
+        tap("browse-filters")
+        tap("filter-program-source")
+        let libraries = app.buttons["Libraries only"].firstMatch
+        XCTAssertTrue(libraries.waitForExistence(timeout: 5))
+        libraries.tap()
+        XCTAssertTrue(app.staticTexts["0 results"].waitForExistence(timeout: 10))
+        capture("reviewed-source-libraries")
+        tap("reset-filters")
+        let source = element("filter-program-source")
+        XCTAssertTrue(source.exists)
+        XCTAssertTrue(source.label.contains("All") || (source.value as? String) == "All")
+        tap("done-filters")
+    }
+
+    func test25ReviewedPeelEventAppearsInListAndMap() throws {
+        let eventEnd = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-03-13T20:00:00Z"))
+        try XCTSkipIf(Date() >= eventEnd, "The March 2027 Seedy Saturday listing has ended")
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_CA"]
+        app.launch()
+        XCTAssertTrue(app.buttons["tab-home"].waitForExistence(timeout: 30))
+        let shortcut = app.buttons["Brampton Horticultural Society"]
+        reveal(shortcut)
+        XCTAssertTrue(shortcut.isHittable)
+        shortcut.tap()
+
+        let query = app.textFields["browse-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 10))
+        XCTAssertEqual(query.value as? String, "Brampton Horticultural Society")
+
+        func selectSource(_ title: String) {
+            tap("browse-filters")
+            tap("filter-program-source")
+            let option = app.buttons[title].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+            tap("done-filters")
+        }
+
+        let listing = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "Details: Seedy Saturday and Garden Show"
+        )).firstMatch
+        reveal(listing)
+        XCTAssertTrue(listing.isHittable)
+        selectSource("Beyond libraries")
+        XCTAssertTrue(listing.waitForExistence(timeout: 10))
+
+        let map = app.buttons["Map"].firstMatch
+        reveal(map)
+        map.tap()
+        let recenter = element("map-show-locations")
+        reveal(recenter)
+        XCTAssertTrue(recenter.waitForExistence(timeout: 10))
+        capture("reviewed-peel-map")
+        let fallback = element("map-list-fallback")
+        reveal(fallback, swipeX: 0.02)
+        fallback.tap()
+        XCTAssertTrue(listing.waitForExistence(timeout: 10))
+
+        selectSource("Libraries only")
+        XCTAssertTrue(app.staticTexts["0 results"].waitForExistence(timeout: 10))
+        XCTAssertFalse(listing.exists)
+        XCTAssertEqual(query.value as? String, "Brampton Horticultural Society")
+
+        selectSource("All")
+        XCTAssertTrue(listing.waitForExistence(timeout: 10))
+    }
+
     func test00ActivitiesTransitionIsUsable() {
         launchSchool(); tap("school-open-activities")
         capture("00-activities-transition")
@@ -389,28 +630,57 @@ final class HighSchoolJourneys: XCTestCase {
         func check(_ item: XCUIElement, _ name: String) {
             // Detail contains an interactive map. Start vertical scrolling in
             // the page gutter so the map does not consume the drag as a pan.
-            reveal(item, swipeX: name == "detail" ? 0.02 : 0.5)
+            let swipeX: CGFloat = name == "detail" ? 0.02 : 0.5
+            reveal(item, swipeX: swipeX)
             XCTAssertTrue(item.exists, name)
+            let identity = item.identifier.isEmpty ? item.label : item.identifier
+            let scroll = app.scrollViews.containing(item.elementType, identifier: identity).firstMatch
+            XCTAssertTrue(scroll.exists, name)
+            XCTAssertLessThanOrEqual(scroll.frame.maxY, footer.frame.minY, name)
+            let bar = app.navigationBars.firstMatch
+            let top = bar.exists ? max(scroll.frame.minY, bar.frame.maxY) : scroll.frame.minY
+            let height = scroll.frame.maxY - top
+            XCTAssertGreaterThan(height, 0, name)
+            let viewport = CGRect(x: scroll.frame.minX, y: top, width: scroll.frame.width, height: height)
+            // reveal() places the centre onscreen. The entire final row must clear
+            // the scroll edge, including the padding above the first tab button.
+            if item.frame.maxY > viewport.maxY {
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                let x = viewport.minX - app.frame.minX + viewport.width * swipeX
+                let low = origin.withOffset(CGVector(dx: x, dy: top - app.frame.minY + height * 0.7))
+                let high = origin.withOffset(CGVector(dx: x, dy: top - app.frame.minY + height * 0.3))
+                low.press(forDuration: 0.05, thenDragTo: high)
+            }
             XCTAssertTrue(item.isHittable, name)
-            XCTAssertLessThanOrEqual(item.frame.maxY, footer.frame.minY + 1, "\(name) is covered by navigation")
+            XCTAssertTrue(viewport.contains(item.frame), "\(name) is clipped inside the visible scroll area")
             capture("bottom-" + name)
         }
 
         check(element("home-content-end"), "home")
         let homeNote = app.staticTexts["For every age and interest. Check the provider’s page for eligibility and registration."]
-        XCTAssertTrue(homeNote.exists && homeNote.isHittable)
-        XCTAssertLessThanOrEqual(homeNote.frame.maxY, footer.frame.minY + 1)
+        check(homeNote, "home-note")
         tap("tab-browse")
+        let clearQuery = app.buttons["browse-query-clear"]
+        if clearQuery.exists { tap("browse-query-clear") }
         let firstListing = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Details: ")).firstMatch
         reveal(firstListing)
         XCTAssertTrue(firstListing.waitForExistence(timeout: 15))
         let visibleTitle = String(firstListing.label.dropFirst("Details: ".count)).components(separatedBy: ". Category: ").first ?? ""
         XCTAssertFalse(visibleTitle.isEmpty, "Use the title of a real visible result for the bounded search")
         firstListing.tap()
-        check(app.buttons["Save"], "detail")
+        check(app.buttons["opportunity-save"], "detail")
         back()
-        reveal(app.buttons["Alerts"])
-        XCTAssertTrue(app.buttons["Alerts"].isHittable, "Alerts should be reachable before the results")
+        let options = element("browse-options")
+        let alerts = element("browse-alerts")
+        if options.exists {
+            options.tap()
+            XCTAssertTrue(alerts.waitForExistence(timeout: 5) && alerts.isHittable)
+            alerts.tap()
+            tap("alerts-done")
+        } else {
+            reveal(alerts)
+            XCTAssertTrue(alerts.isHittable)
+        }
         let query = element("browse-query")
         reveal(query)
         query.tap()
@@ -670,11 +940,17 @@ final class HighSchoolJourneys: XCTestCase {
         let previous = name.value as? String ?? ""
         name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count))
         name.typeText("Sample sensory filter")
-        tap("confirm-save-search")
+        let confirm = app.buttons["confirm-save-search"]
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        XCTAssertTrue(confirm.isHittable, "Save must stay visible while naming the filter")
+        capture("save-filter-keyboard")
+        confirm.tap()
         XCTAssertTrue(element("filter-save-confirmed").waitForExistence(timeout: 10))
         tap("reset-filters")
         tap("saved-filter-picker")
-        app.buttons["Sample sensory filter"].tap()
+        let savedPreset = app.buttons["Sample sensory filter"]
+        XCTAssertTrue(savedPreset.waitForExistence(timeout: 5))
+        savedPreset.tap()
         reveal(sensory)
         XCTAssertEqual(sensory.value as? String, "1")
         reveal(count, swipeX: 0.02, preferDownWhenMissing: true)
@@ -682,28 +958,31 @@ final class HighSchoolJourneys: XCTestCase {
         tap("done-filters")
         let listing = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Details: Sample: Build a Solar Robot")).firstMatch
         reveal(listing); listing.tap()
-        let provider = element("provider-support-details")
-        reveal(provider)
-        XCTAssertTrue(app.staticTexts["Sample: a quieter activity with a quiet break space."].exists)
-        let checked = element("support-last-checked")
-        let visibleDate = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Last checked:")).firstMatch
-        print("SUPPORT_DATE_DIAGNOSTIC idExists=\(checked.exists) textExists=\(visibleDate.exists) hierarchy=\(app.debugDescription)")
-        capture("support-detail-before-date")
-        reveal(visibleDate)
+        let evidence = app.staticTexts["Sample: a quieter activity with a quiet break space."]
+        reveal(evidence, swipeX: 0.02)
+        XCTAssertTrue(evidence.exists && evidence.isHittable)
         let footer = app.buttons["tab-home"]
         XCTAssertTrue(footer.exists)
-        if visibleDate.frame.maxY > footer.frame.minY - 24 {
-            // The footer background starts above its buttons; move the entire
-            // date and source link into view, not just the text's centre.
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.70))
-            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.40))
-            start.press(forDuration: 0.05, thenDragTo: end)
+        func revealEntireRow(_ row: XCUIElement) {
+            reveal(row, swipeX: 0.02)
+            if row.frame.maxY > footer.frame.minY - 24 {
+                // The generic helper finds a tappable centre. Scroll a partly
+                // visible row fully clear of the footer before checking its bounds.
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.70))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.40))
+                start.press(forDuration: 0.05, thenDragTo: end)
+            }
+            XCTAssertTrue(row.exists && row.isHittable)
+            XCTAssertLessThanOrEqual(row.frame.maxY, footer.frame.minY - 24)
         }
-        XCTAssertTrue(visibleDate.exists && visibleDate.isHittable, "The provider's last checked date must be visible and accessible")
-        XCTAssertLessThanOrEqual(visibleDate.frame.maxY, footer.frame.minY - 24, "The complete date must sit above the navigation background")
+
+        let visibleDate = app.staticTexts["support-last-checked"].firstMatch
+        revealEntireRow(visibleDate)
         XCTAssertTrue(visibleDate.label.contains(String(Calendar.current.component(.year, from: .now))), "The sample check should show its current year")
         XCTAssertNil(visibleDate.label.range(of: #"\d{4}-\d{2}-\d{2}T"#, options: .regularExpression), "Provider checks should use a readable date")
-        XCTAssertTrue(app.buttons["Source"].firstMatch.isHittable, "The provider source link must remain accessible")
+        let source = app.links["support-evidence-source-0"]
+        revealEntireRow(source)
+        XCTAssertGreaterThanOrEqual(source.frame.height, 44)
         capture("support-detail-light")
         app.terminate()
     }
@@ -720,7 +999,21 @@ final class HighSchoolJourneys: XCTestCase {
                                    "-review-language", language] + extra
             app.launch()
             tap("tab-browse")
+            XCTAssertTrue(element("browse-query").waitForExistence(timeout: 15))
             let alerts = element("browse-alerts")
+            if UIDevice.current.userInterfaceIdiom == .phone && app.frame.width < 600 && extra.contains("-review-large-text") {
+                let options = element("browse-options")
+                XCTAssertTrue(options.waitForExistence(timeout: 5) && options.isHittable)
+                XCTAssertFalse(alerts.exists)
+                let count = element("browse-result-count")
+                let scroll = app.scrollViews.containing(.textField, identifier: "browse-query").firstMatch
+                XCTAssertTrue(count.exists && scroll.exists && scroll.frame.contains(count.frame),
+                              "The full result count must be visible before opening Browse options or scrolling.")
+                options.tap()
+                XCTAssertTrue(element("feed-last-updated").waitForExistence(timeout: 5),
+                              "The feed date must be readable in Browse options.")
+                capture(name.replacingOccurrences(of: "alerts", with: "browse-options"))
+            }
             XCTAssertTrue(alerts.waitForExistence(timeout: 15))
             reveal(alerts)
             alerts.tap()

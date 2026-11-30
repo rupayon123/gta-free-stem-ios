@@ -1,6 +1,51 @@
 import BackgroundTasks
 import SwiftData
 import SwiftUI
+import UserNotifications
+
+@MainActor
+final class OpportunityAlertRouter: ObservableObject {
+    struct Request: Equatable {
+        let id = UUID()
+        let opensLatestSummary: Bool
+    }
+
+    static let shared = OpportunityAlertRouter()
+    @Published private(set) var pendingRequest: Request?
+
+    func open(latestSummary: Bool = false) {
+        pendingRequest = Request(opensLatestSummary: latestSummary)
+    }
+
+    func consume(_ request: Request) {
+        if pendingRequest == request { pendingRequest = nil }
+    }
+
+    nonisolated static func handles(_ identifier: String) -> Bool {
+        identifier == SystemOpportunityNotificationScheduler.dailyIdentifier ||
+            identifier.hasPrefix("new-opportunities-")
+    }
+}
+
+final class OpportunityNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              OpportunityAlertRouter.handles(response.notification.request.identifier) else { return }
+        await OpportunityAlertRouter.shared.open(latestSummary: true)
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        OpportunityAlertRouter.handles(notification.request.identifier) ? [.banner, .list] : []
+    }
+}
 
 enum AppRuntime {
     static var isRunningTests: Bool {
@@ -85,6 +130,7 @@ extension EnvironmentValues {
 
 @main
 struct GTAFreeSTEMApp: App {
+    @UIApplicationDelegateAdaptor(OpportunityNotificationDelegate.self) private var notificationDelegate
     nonisolated private static let appRefreshIdentifier = "com.rupayonhaldar.gtafreestem.hunt.refresh"
     nonisolated private static let refreshMinInterval: TimeInterval = 60 * 60 * 3
     nonisolated private static let scheduleMinInterval: TimeInterval = 60 * 15
@@ -127,7 +173,9 @@ struct GTAFreeSTEMApp: App {
     private static let scheduleState = AppRefreshScheduleState()
 
     @StateObject private var session = SessionStore()
-    @StateObject private var opportunities = OpportunityStore(api: APIClient())
+    @StateObject private var opportunities = OpportunityStore(
+        api: APIClient(), reviewedSupplement: ReviewedOpportunitySupplement.bundled
+    )
 
     init() {
 #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -234,7 +282,8 @@ private struct AppWindowContent: View {
 #if DEBUG
         .overlay(alignment: .bottom) {
             if AppRuntime.isFrontendLayoutReview && ProcessInfo.processInfo.arguments.contains("-review-translation-fixture") {
-                Text("LAYOUT FIXTURE · not translated")
+                // Keep diagnostic captures unmistakable across review locales.
+                Text(verbatim: "LAYOUT FIXTURE · not translated")
                     .font(.caption2.bold()).padding(4).background(.yellow).foregroundStyle(.black)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }

@@ -46,6 +46,7 @@
 		B9D476A20F6E62198808E3A0 /* HighSchoolHubView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DF0BCCE8E57C1AAE1CD4275 /* HighSchoolHubView.swift */; };
 		56A418783F3D7C744513C2ED /* HoursNotebookView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BEB5224DD701603C03B1379 /* HoursNotebookView.swift */; };
 		7201242EF8F57B21A88CC436 /* YouthHighSchoolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62B3C596EC8118FF48E75455 /* YouthHighSchoolTests.swift */; };
+		0B40C8219A57D5F233AE1701 /* reviewed-stem-events.json in Resources */ = {isa = PBXBuildFile; fileRef = 0B40C8219A57D5F233AE1702 /* reviewed-stem-events.json */; };
 		EDF077B0E717CA5A675144A4 /* youth-reviewed.json in Resources */ = {isa = PBXBuildFile; fileRef = 6BED4315443417048972BE2E /* youth-reviewed.json */; };
 		C91373FC9FFCAF70CD5D322A /* HighSchoolFixtures in Resources */ = {isa = PBXBuildFile; fileRef = 31BD30BA934FD36BE3D32B85 /* HighSchoolFixtures */; };
 		C89079824D32C4214C419731 /* YouthHoursFileStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A29C9CFBE50D2C048B0DD9D /* YouthHoursFileStorageTests.swift */; };
@@ -146,6 +147,7 @@
 		9DF0BCCE8E57C1AAE1CD4275 /* HighSchoolHubView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HighSchool/HighSchoolHubView.swift"; sourceTree = "<group>"; };
 		5BEB5224DD701603C03B1379 /* HoursNotebookView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HighSchool/HoursNotebookView.swift"; sourceTree = "<group>"; };
 		62B3C596EC8118FF48E75455 /* YouthHighSchoolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouthHighSchoolTests.swift; sourceTree = "<group>"; };
+		0B40C8219A57D5F233AE1702 /* reviewed-stem-events.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "reviewed-stem-events.json"; sourceTree = "<group>"; };
 		6BED4315443417048972BE2E /* youth-reviewed.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "youth-reviewed.json"; sourceTree = "<group>"; };
 		31BD30BA934FD36BE3D32B85 /* HighSchoolFixtures */ = {isa = PBXFileReference; lastKnownFileType = folder; path = HighSchoolFixtures; sourceTree = "<group>"; };
 		3A29C9CFBE50D2C048B0DD9D /* YouthHoursFileStorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouthHoursFileStorageTests.swift; sourceTree = "<group>"; };
@@ -245,6 +247,7 @@
 		BD81B1E29FA39C11052C73F4 /* Resources */ = {
 			isa = PBXGroup;
 			children = (
+				0B40C8219A57D5F233AE1702 /* reviewed-stem-events.json */,
 				6BED4315443417048972BE2E /* youth-reviewed.json */,
 
 				A4D516C7B3AD1D417ABBDC9C /* app_strings.json */,
@@ -399,6 +402,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				0B40C8219A57D5F233AE1701 /* reviewed-stem-events.json in Resources */,
 				EDF077B0E717CA5A675144A4 /* youth-reviewed.json in Resources */,
 
 
