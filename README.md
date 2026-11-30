@@ -21,7 +21,7 @@ Find free science, technology, engineering and math activities across the Greate
 </tr>
 </table>
 
-These four images were captured on November 26, 2026 in Toronto using iOS 27 simulators. They show development builds that preceded pull request #13. Event listings reflect the capture date. [Screenshot dates and sources](docs/showcase/README.md)
+These four images were captured on November 26, 2026 in Toronto using iOS 27 simulators. They show development builds that predate TestFlight build 80. Event listings reflect the capture date. [Screenshot dates and sources](docs/showcase/README.md)
 
 ## Find an activity
 
@@ -31,9 +31,11 @@ These four images were captured on November 26, 2026 in Toronto using iOS 27 sim
 
 There’s no account to create. Saved activities and settings stay on your device. Nearby search asks for your location when you choose it. The app can show its saved catalogue offline. Check the feed date and confirm time-sensitive details with the provider.
 
-## TestFlight and the next beta
+## TestFlight availability
 
-**Version 1.0 (build 79)** is the current internal TestFlight build. The next candidate adds optional alerts for newly listed free events and for events matching a saved filter. When an event matches more than one filter, the summary lists it once with every matching filter name. The candidate also gives results more room at large text sizes and improves translation of mixed-language listings. [Candidate pull request #13](https://github.com/rupayon123/gta-free-stem-ios/pull/13)
+**Friends and Family** external testers currently receive **version 1.0 (build 79)** through their existing invitation.
+
+**The owner’s internal preview** is **version 1.0 (build 80)**. In Alerts, you can opt in to newly listed free events, choose which saved filters should notify you, or use both. Each event appears once in the summary, with all the saved filters it matched. Build 80 also gives Browse results more room at large text sizes and improves translation of mixed-language listings. [Source for build 80](https://github.com/rupayon123/gta-free-stem-ios/commit/4290142ee1dfa802eb0073a14cf8b666c2b61186)
 
 Existing testers can find installation instructions and the physical-device checks in the [TestFlight guide](docs/TESTFLIGHT.md) and [device signoff guide](docs/TESTFLIGHT_REAL_DEVICE_SIGNOFF.md). The public App Store release is in preparation. [Release runbook](docs/PUBLIC_RELEASE_RUNBOOK.md)
 

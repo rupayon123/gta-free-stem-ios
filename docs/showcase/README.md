@@ -2,7 +2,7 @@
 
 ## November iPhone gallery
 
-The four gallery images are original full-resolution PNGs from local iOS 27 simulator builds. They were captured on the evening of November 26, 2026 in Toronto (November 27 UTC), before pull request #13. TestFlight build 79 has a separate release record.
+The four gallery images are original full-resolution PNGs from local iOS 27 simulator builds. They were captured on the evening of November 26, 2026 in Toronto (November 27 UTC), before the owner’s internal TestFlight build 80. [Current TestFlight availability](../../README.md#testflight-availability)
 
 | Image | Simulator and content | Installed executable SHA-256 | Original PNG SHA-256 |
 | --- | --- | --- | --- |
