@@ -105,8 +105,24 @@ final class HighSchoolJourneys: XCTestCase {
         XCTAssertTrue(solarRobot.waitForExistence(timeout: 10))
         XCTAssertTrue(familyStudio.exists)
         tap("browse-filters")
-        XCTAssertTrue(element("filter-query").waitForExistence(timeout: 5))
+        for id in ["filter-city", "filter-age", "filter-activity"] {
+            let basic = element(id)
+            XCTAssertTrue(basic.waitForExistence(timeout: 5) && basic.isHittable, id)
+        }
+        for id in ["filter-query", "filter-program-source"] {
+            let advanced = element(id)
+            XCTAssertFalse(advanced.exists && advanced.isHittable, id)
+        }
+        let supportSwitches = app.switches.matching(NSPredicate(format: "identifier BEGINSWITH 'support-filter-'"))
+        XCTAssertTrue(supportSwitches.allElementsBoundByIndex.allSatisfy { !$0.isHittable })
+        let community = app.switches["Black-focused"]
+        XCTAssertFalse(community.exists && community.isHittable)
+        XCTAssertEqual(element("done-filters").label, "Show results")
         capture("filter")
+        tap("filter-more-options")
+        let sheetQuery = element("filter-query")
+        reveal(sheetQuery)
+        XCTAssertTrue(sheetQuery.isHittable)
         tap("done-filters")
         XCTAssertTrue(element("tab-browse").waitForExistence(timeout: 5))
     }
@@ -258,6 +274,7 @@ final class HighSchoolJourneys: XCTestCase {
         back()
 
         tap("browse-filters")
+        tap("filter-more-options")
         tap("filter-program-source")
         let libraries = app.buttons["Libraries only"].firstMatch
         XCTAssertTrue(libraries.waitForExistence(timeout: 5))
@@ -266,7 +283,8 @@ final class HighSchoolJourneys: XCTestCase {
         capture("reviewed-source-libraries")
         tap("reset-filters")
         let source = element("filter-program-source")
-        XCTAssertTrue(source.exists)
+        reveal(source)
+        XCTAssertTrue(source.isHittable, "Reset should leave More filters open")
         XCTAssertTrue(source.label.contains("All") || (source.value as? String) == "All")
         tap("done-filters")
     }
@@ -288,6 +306,7 @@ final class HighSchoolJourneys: XCTestCase {
 
         func selectSource(_ title: String) {
             tap("browse-filters")
+            tap("filter-more-options")
             tap("filter-program-source")
             let option = app.buttons[title].firstMatch
             XCTAssertTrue(option.waitForExistence(timeout: 5))
@@ -335,9 +354,10 @@ final class HighSchoolJourneys: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(element("tab-highSchool").exists, "The main-page keyboard hides its footer")
         tap("browse-filters")
+        tap("filter-more-options")
         let sheetQuery = element("filter-query")
-        XCTAssertTrue(sheetQuery.waitForExistence(timeout: 5))
-        sheetQuery.tap(); sheetQuery.typeText(" modal")
+        tap("filter-query")
+        sheetQuery.typeText(" modal")
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         capture("00-main-keyboard-to-modal")
         tap("done-filters")
@@ -376,20 +396,27 @@ final class HighSchoolJourneys: XCTestCase {
         XCTAssertTrue(element("browse-query").waitForExistence(timeout: 5))
         if element("browse-query-clear").exists { tap("browse-query-clear") }
         tap("browse-filters")
-        let query = element("filter-query"); XCTAssertTrue(query.waitForExistence(timeout: 10))
-        query.tap(); query.typeText("QA pathway archive")
-        // Actual failure evidence showed generic Done was done-filters, dismissing
-        // the sheet. Save is an accessible navigation control above the keyboard.
+        tap("filter-more-options")
+        tap("filter-query")
+        element("filter-query").typeText("QA pathway archive")
+        // Save belongs to the scrollable sheet; Show results returns to Browse.
         tap("save-named-search")
         let name = element("saved-search-name"); XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap(); name.typeText(presetName)
         tap("confirm-save-search")
-        XCTAssertTrue(element("filter-save-confirmed").waitForExistence(timeout: 10))
+        let confirmation = element("filter-save-confirmed")
+        reveal(confirmation)
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 10))
         tap("done-filters"); tap("school-return-hub")
         tap("school-open-activities"); tap("browse-filters")
         tap("saved-filter-picker")
         let saved = app.buttons[presetName]; XCTAssertTrue(saved.waitForExistence(timeout: 5)); saved.tap()
-        XCTAssertEqual(element("filter-query").value as? String, "QA pathway archive")
+        let restoredQuery = element("filter-query")
+        XCTAssertFalse(restoredQuery.exists && restoredQuery.isHittable, "Choosing a saved filter should leave More filters closed")
+        tap("filter-more-options")
+        reveal(restoredQuery)
+        let queryRestored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "QA pathway archive"), object: restoredQuery)
+        XCTAssertEqual(XCTWaiter.wait(for: [queryRestored], timeout: 5), .completed)
         capture("05-existing-preset-retained"); tap("done-filters"); tap("school-return-hub")
         XCTAssertTrue(element("school-pathway-volunteer").exists)
     }
@@ -689,9 +716,10 @@ final class HighSchoolJourneys: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [keyboardHidden], timeout: 10), .completed)
         check(element("browse-last-result-source"), "browse")
         tap("browse-filters")
+        tap("filter-community-options")
         let community = app.switches["Black-focused"]
-        XCTAssertTrue(community.waitForExistence(timeout: 5))
-        XCTAssertTrue(community.isHittable, "Community focus should be near the top of Filters")
+        reveal(community)
+        XCTAssertTrue(community.isHittable, "Community focus should be reachable in its own group")
         tap("done-filters")
 
         tap("tab-highSchool")
@@ -919,6 +947,7 @@ final class HighSchoolJourneys: XCTestCase {
         app.launch()
         tap("tab-browse")
         tap("browse-filters")
+        tap("filter-accessibility-options")
         let sensory = app.switches["support-filter-sensory-friendly"]
         reveal(sensory)
         print("SUPPORT_SWITCH_BEFORE_TAP \(sensory.debugDescription)")
@@ -927,13 +956,14 @@ final class HighSchoolJourneys: XCTestCase {
         capture("support-switch-after-tap")
         XCTAssertEqual(sensory.value as? String, "1", "The sensory-friendly switch must turn on")
         let count = element("filter-result-count")
-        reveal(count, swipeX: 0.02, preferDownWhenMissing: true)
-        XCTAssertEqual(sensory.value as? String, "1", "The switch must stay on while scrolling")
         let showsOne = app.staticTexts["1 result"].waitForExistence(timeout: 10)
         print("SUPPORT_FILTER_DIAGNOSTIC switch=\(String(describing: sensory.value)) label=\(count.label) value=\(String(describing: count.value)) count=\(count.debugDescription)")
         capture("support-filter-actual")
         XCTAssertTrue(showsOne, "The sensory-friendly sample must produce exactly one result")
         capture("support-filter-light")
+        reveal(element("save-named-search"))
+        reveal(sensory, preferDownWhenMissing: true)
+        XCTAssertEqual(sensory.value as? String, "1", "The switch must stay on while scrolling")
         tap("save-named-search")
         let name = app.textFields["saved-search-name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5)); name.tap()
@@ -945,8 +975,12 @@ final class HighSchoolJourneys: XCTestCase {
         XCTAssertTrue(confirm.isHittable, "Save must stay visible while naming the filter")
         capture("save-filter-keyboard")
         confirm.tap()
-        XCTAssertTrue(element("filter-save-confirmed").waitForExistence(timeout: 10))
+        let confirmation = element("filter-save-confirmed")
+        reveal(confirmation)
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 10))
         tap("reset-filters")
+        reveal(sensory, preferDownWhenMissing: true)
+        XCTAssertEqual(sensory.value as? String, "0", "Reset should clear the switch and leave Accessibility open")
         tap("saved-filter-picker")
         let savedPreset = app.buttons["Sample sensory filter"]
         XCTAssertTrue(savedPreset.waitForExistence(timeout: 5))
@@ -1036,6 +1070,7 @@ final class HighSchoolJourneys: XCTestCase {
             XCTAssertEqual(savedToggle.value as? String, "0", "Existing saved filters must stay opted out")
             tap("alerts-done")
             tap("browse-filters")
+            tap("filter-accessibility-options")
             let support = app.switches["support-filter-sensory-friendly"]
             reveal(support)
             XCTAssertTrue(support.exists && support.isHittable)

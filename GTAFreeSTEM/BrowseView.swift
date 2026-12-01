@@ -1007,13 +1007,16 @@ struct OpportunityRow: View {
 
 struct OpportunityFilterSheet: View {
     @Environment(\.appStorageAccess) private var storageAccess
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @EnvironmentObject private var store: OpportunityStore
     @State private var saveFilterPresented = false
     @State private var savedFilterConfirmed = false
     @State private var previewing = false
     @State private var previewRevision = UUID()
+    @State private var showsAccessibilityOptions = false
+    @State private var showsCommunityFilters = false
+    @State private var showsMoreFilters = false
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.openURL) private var openURL
     @EnvironmentObject private var session: SessionStore
     @Binding var filters: OpportunityFilters
     let surface: BrowseSurface
@@ -1027,145 +1030,51 @@ struct OpportunityFilterSheet: View {
         "Oakville", "Burlington", "Milton", "Halton Hills"
     ]
     private let categories = [
-        "STEM", "Coding & Robotics", "Science & Engineering", "AI & Digital Media",
-        "Makerspace & Fabrication", "Camps", "Hackathons & Competitions", "Career & Mentorship",
-        "Scholarships", "Newcomer & Settlement", "Family Learning", "Arts & Media",
-        "Family STEM", "Volunteer Hours", "Co-op & SHSM", "Youth Leadership"
+        "Family Learning", "Arts & Media", "Camps", "Coding & Robotics", "Science & Engineering",
+        "Makerspace & Fabrication", "STEM", "Family STEM", "AI & Digital Media",
+        "Newcomer & Settlement", "Hackathons & Competitions", "Career & Mentorship",
+        "Volunteer Hours", "Co-op & SHSM", "Youth Leadership", "Scholarships"
     ]
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Picker(session.text("programSource"), selection: $filters.programSource) {
-                        ForEach(OpportunityProgramSource.allCases) { source in
-                            Text(session.text(source.textKey)).tag(source)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .accessibilityIdentifier("filter-program-source")
+                if !compatiblePresets.isEmpty {
+                    savedFiltersSection
                 }
-                savedFiltersSection
-                Section(session.text("equity")) {
-                    Toggle(session.text("black"), isOn: $filters.blackFocused)
-                    Toggle(session.text("girls"), isOn: $filters.girlsFocused)
-                    Toggle(session.text("indigenous"), isOn: $filters.indigenousFocused)
-                    Toggle(session.text("leadership"), isOn: $filters.leadership)
-                }
-                Section {
-                    ForEach(AccessibilitySupportKind.allCases) { support in
-                        Toggle(session.text(support.textKey), isOn: Binding(
-                            get: { filters.requiredSupport.contains(support.rawValue) },
-                            set: { enabled in
-                                if enabled { filters.requiredSupport.insert(support.rawValue) }
-                                else { filters.requiredSupport.remove(support.rawValue) }
-                            }))
-                            .accessibilityIdentifier("support-filter-" + support.rawValue)
-                    }
-                    Toggle(session.text("supportIncludeRequests"), isOn: $filters.includeSupportOnRequest)
-                        .accessibilityIdentifier("support-filter-include-requests")
-                } header: { Text(session.text("accessibilitySupportTitle")) }
-                  footer: { Text(session.text("accessibilitySupportExplanation")) }
-
-                Section {
-                    Picker(session.text("region"), selection: $filters.region) {
-                        Text(session.text("allGta")).tag("All")
-                        ForEach(regions, id: \.self) { region in
-                            Text(region).tag(region)
-                        }
-                    }
-                    Picker(session.text("city"), selection: $filters.city) {
-                        Text(session.text("allCities")).tag("")
-                        ForEach(cities, id: \.self) { city in
-                            Text(city).tag(city)
-                        }
-                    }
-                    Picker(session.text("category"), selection: $filters.category) {
-                        Text(session.text("allCategories")).tag("All")
-                        ForEach(categories, id: \.self) { category in
-                            Text(session.categoryName(category)).tag(category)
-                        }
-                    }
-                    Picker(session.text("age"), selection: $filters.age) {
-                        Text(session.text("any")).tag("")
-                        ForEach(0...17, id: \.self) { age in
-                            Text("\(age)").tag("\(age)")
-                        }
-                        Text(verbatim: "18+").tag("18+")
-                    }
-                }
-
-                Section(session.text("hunting")) {
-                    Picker(session.text("sortResults"), selection: $filters.sort) {
-                        ForEach(SearchSort.allCases) { sort in
-                            Text(session.text(sort.textKey)).tag(sort)
-                        }
-                    }
-                    Toggle(session.text("includeNewFinds"), isOn: $filters.includeNewFinds)
-                    Toggle(session.text("volunteerHours"), isOn: $filters.volunteerHours)
-                    Toggle(session.text("coop"), isOn: $filters.coop)
-                    Toggle(session.text("mentorship"), isOn: $filters.mentorship)
-                    Toggle(session.categoryName("Scholarships"), isOn: $filters.scholarships)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(session.text("distanceRadius").replacingOccurrences(of: "{km}", with: "\(Int(filters.distanceKm))"))
-                            .font(PortfolioTypography.headline.weight(.semibold))
-                        Slider(value: $filters.distanceKm, in: 5...100, step: 5)
-                    }
-                    if filters.hasLocation {
-                        Button(session.text("clearNearbyLocation")) {
-                            filters.latitude = nil
-                            filters.longitude = nil
-                            if filters.sort == .distance {
-                                filters.sort = .date
-                            }
-                        }
-                    }
-                }
-
+                everydayFiltersSection
+                accessibilityFiltersSection
+                communityFiltersSection
+                moreFiltersSection
+                filterActionsSection
             }
             .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .background(Brand.canvas(for: colorScheme))
             .tint(Brand.actionFill(for: colorScheme))
             .navigationTitle(session.text("filters"))
             .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .bottom) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 8) {
-                if savedFilterConfirmed {
-                    Label(session.text("saved"), systemImage: "checkmark.circle")
-                        .font(PortfolioTypography.callout)
-                        .accessibilityIdentifier("filter-save-confirmed")
+                    if previewing {
+                        ProgressView(session.text("updatingFilterResults"))
+                    } else {
+                        Text(session.text(store.opportunities.count == 1 ? "resultCountOne" : "resultCountMany")
+                            .replacingOccurrences(of: "{count}", with: localizedNumber(store.opportunities.count)))
+                            .font(PortfolioTypography.callout)
+                            .accessibilityIdentifier("filter-result-count")
+                    }
+                    doneButton
                 }
-                Button {
-                    savedFilterConfirmed = false
-                    saveFilterPresented = true
-                } label: {
-                    Label(session.text(store.activeSavedSearchID == nil ? "saveSearch" : "updateSearch"), systemImage: "bookmark.badge.plus")
-                        .foregroundStyle(Brand.actionForeground(for: colorScheme))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(!storageAccess.allowsPersistentChanges)
-                .accessibilityIdentifier("save-named-search")
-                }
-                .padding()
-                .background(.bar)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(Brand.canvas(for: colorScheme))
             }
             .sheet(isPresented: $saveFilterPresented) {
                 SaveNamedSearchSheet(onSaved: { savedFilterConfirmed = true })
                     .environmentObject(session).environmentObject(store)
                     .environment(\.layoutDirection, session.language.layoutDirection)
                     .environment(\.locale, Locale(identifier: session.language.localeIdentifier))
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                ViewThatFits(in: .horizontal) {
-                    HStack { resetButton; Spacer(minLength: 16); doneButton }
-                    VStack(spacing: 8) { resetButton; doneButton }
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-                .background(.bar)
             }
             .onChange(of: criteria) { _, _ in
                 savedFilterConfirmed = false
@@ -1199,54 +1108,246 @@ struct OpportunityFilterSheet: View {
 
     private var savedFiltersSection: some View {
         Section(session.text("mySavedSearches")) {
-            if compatiblePresets.isEmpty {
-                Text(session.text("noCompatibleFilters"))
-                    .foregroundStyle(Brand.mutedText(for: colorScheme))
-            } else {
-                Menu {
-                    Button(session.text("newFilter"), action: startNewFilter)
-                    ForEach(compatiblePresets) { preset in
-                        Button {
-                            savedFilterConfirmed = false
-                            Task { await store.openNamedSearch(preset.id, acknowledge: false) }
-                        } label: {
-                            if store.activeSavedSearchID == preset.id {
-                                Label(preset.name, systemImage: "checkmark")
-                            } else { Text(preset.name) }
+            Menu {
+                Button(session.text("newFilter"), action: startNewFilter)
+                ForEach(compatiblePresets) { preset in
+                    Button {
+                        savedFilterConfirmed = false
+                        Task { await store.openNamedSearch(preset.id, acknowledge: false) }
+                    } label: {
+                        if store.activeSavedSearchID == preset.id {
+                            Label(preset.name, systemImage: "checkmark")
+                        } else {
+                            Text(preset.name)
                         }
                     }
-                } label: {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(selectedPreset?.name ?? session.text("newFilter"))
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 12)
-                        Image(systemName: "chevron.up.chevron.down")
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
                 }
-                .accessibilityLabel(session.text("mySavedSearches"))
-                .accessibilityValue(selectedPreset?.name ?? session.text("newFilter"))
-                .accessibilityIdentifier("saved-filter-picker")
+            } label: {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(selectedPreset?.name ?? session.text("filterChooseSaved"))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 12)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            if let preset = selectedPreset, NamedSearchCriteria(query: preset.criteria.query, mode: preset.criteria.mode, filters: preset.criteria.filters) != criteria {
-                Text(session.text("filterModified")).font(PortfolioTypography.callout).foregroundStyle(.secondary)
-            }
-            TextField(
-                session.text("searchPlaceholder"),
-                text: $store.query,
-                prompt: Text(session.text("searchPlaceholder")).foregroundStyle(Brand.mutedText(for: colorScheme))
-            )
-                .accessibilityIdentifier("filter-query")
-            if previewing {
-                ProgressView(session.text("updatingFilterResults"))
-            } else {
-                Text(session.text(store.opportunities.count == 1 ? "resultCountOne" : "resultCountMany")
-                    .replacingOccurrences(of: "{count}", with: store.opportunities.count.formatted()))
-                    .font(PortfolioTypography.headline)
-                    .accessibilityIdentifier("filter-result-count")
+            .accessibilityLabel(session.text("mySavedSearches"))
+            .accessibilityValue(selectedPreset?.name ?? session.text("filterChooseSaved"))
+            .accessibilityIdentifier("saved-filter-picker")
+            if let preset = selectedPreset,
+               NamedSearchCriteria(query: preset.criteria.query, mode: preset.criteria.mode, filters: preset.criteria.filters) != criteria {
+                Text(session.text("filterModified"))
+                    .font(PortfolioTypography.callout)
+                    .foregroundStyle(Brand.mutedText(for: colorScheme))
             }
         }
+    }
+
+    private var everydayFiltersSection: some View {
+        Section {
+            Picker(session.text("city"), selection: $filters.city) {
+                Text(session.text("allCities")).tag("")
+                ForEach(cities, id: \.self) { city in
+                    Text(city).tag(city)
+                }
+            }
+            .accessibilityIdentifier("filter-city")
+            Picker(session.text("age"), selection: $filters.age) {
+                Text(session.text("hsAnyAge")).tag("")
+                ForEach(0...17, id: \.self) { age in
+                    Text(localizedNumber(age)).tag(String(age))
+                }
+                Text("\(localizedNumber(18))+").tag("18+")
+            }
+            .accessibilityIdentifier("filter-age")
+            Picker(session.text("filterActivityType"), selection: $filters.category) {
+                Text(session.text("filterAnyActivity")).tag("All")
+                ForEach(categories, id: \.self) { category in
+                    Text(session.categoryName(category)).tag(category)
+                }
+            }
+            .accessibilityIdentifier("filter-activity")
+        }
+    }
+
+    private var accessibilityFiltersSection: some View {
+        Section {
+            DisclosureGroup(isExpanded: $showsAccessibilityOptions) {
+                ForEach(AccessibilitySupportKind.allCases) { support in
+                    Toggle(session.text(support.textKey), isOn: Binding(
+                        get: { filters.requiredSupport.contains(support.rawValue) },
+                        set: { enabled in
+                            if enabled { filters.requiredSupport.insert(support.rawValue) }
+                            else { filters.requiredSupport.remove(support.rawValue) }
+                        }
+                    ))
+                    .accessibilityIdentifier("support-filter-" + support.rawValue)
+                }
+                if !filters.requiredSupport.isEmpty || filters.includeSupportOnRequest {
+                    Toggle(session.text("filterSupportAsk"), isOn: $filters.includeSupportOnRequest)
+                        .accessibilityIdentifier("support-filter-include-requests")
+                }
+                Text(session.text("accessibilitySupportExplanation"))
+                    .font(PortfolioTypography.callout)
+                    .foregroundStyle(Brand.mutedText(for: colorScheme))
+            } label: {
+                disclosureLabel(
+                    "filterAccessibility",
+                    hint: "filterAccessibilityHint",
+                    selected: filters.requiredSupport.count + (filters.includeSupportOnRequest ? 1 : 0)
+                )
+            }
+            .accessibilityIdentifier("filter-accessibility-options")
+        }
+    }
+
+    private var communityFiltersSection: some View {
+        Section {
+            let selected = [filters.blackFocused, filters.girlsFocused, filters.indigenousFocused, filters.leadership]
+                .filter { $0 }.count
+            DisclosureGroup(isExpanded: $showsCommunityFilters) {
+                Toggle(session.text("black"), isOn: $filters.blackFocused)
+                Toggle(session.text("girls"), isOn: $filters.girlsFocused)
+                Toggle(session.text("indigenous"), isOn: $filters.indigenousFocused)
+                Toggle(session.text("leadership"), isOn: $filters.leadership)
+            } label: {
+                disclosureLabel("equity", selected: selected)
+            }
+            .accessibilityIdentifier("filter-community-options")
+        }
+    }
+
+    private var moreFiltersSection: some View {
+        Section {
+            DisclosureGroup(isExpanded: $showsMoreFilters) {
+                TextField(
+                    session.text("searchPlaceholder"),
+                    text: $store.query,
+                    prompt: Text(session.text("searchPlaceholder")).foregroundStyle(Brand.mutedText(for: colorScheme))
+                )
+                .accessibilityIdentifier("filter-query")
+                Picker(session.text("region"), selection: $filters.region) {
+                    Text(session.text("allGta")).tag("All")
+                    ForEach(regions, id: \.self) { region in
+                        Text(region).tag(region)
+                    }
+                }
+                Picker(session.text("programSource"), selection: $filters.programSource) {
+                    ForEach(OpportunityProgramSource.allCases) { source in
+                        Text(session.text(source.textKey)).tag(source)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("filter-program-source")
+                Picker(session.text("sortResults"), selection: $filters.sort) {
+                    ForEach(SearchSort.allCases) { sort in
+                        Text(session.text(sort.textKey)).tag(sort)
+                    }
+                }
+                Toggle(session.text("includeNewFinds"), isOn: $filters.includeNewFinds)
+                Toggle(session.text("volunteerHours"), isOn: $filters.volunteerHours)
+                Toggle(session.text("coop"), isOn: $filters.coop)
+                Toggle(session.text("mentorship"), isOn: $filters.mentorship)
+                Toggle(session.categoryName("Scholarships"), isOn: $filters.scholarships)
+                VStack(alignment: .leading, spacing: 8) {
+                    let distance = session.text("distanceRadius").replacingOccurrences(
+                        of: "{km}", with: localizedNumber(Int(filters.distanceKm))
+                    )
+                    Text(distance).accessibilityHidden(true)
+                    Slider(value: $filters.distanceKm, in: 5...100, step: 5) {
+                        Text(distance)
+                    }
+                    .labelsHidden()
+                    .accessibilityLabel(distance)
+                }
+                if filters.hasLocation {
+                    Button(session.text("clearNearbyLocation")) {
+                        filters.latitude = nil
+                        filters.longitude = nil
+                        if filters.sort == .distance {
+                            filters.sort = .date
+                        }
+                    }
+                }
+            } label: {
+                disclosureLabel("filterMoreOptions", selected: moreFilterCount)
+            }
+            .accessibilityIdentifier("filter-more-options")
+        }
+    }
+
+    private var moreFilterCount: Int {
+        let defaults = OpportunityFilters()
+        return [
+            !store.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            filters.region != defaults.region,
+            filters.programSource != defaults.programSource,
+            filters.sort != defaults.sort,
+            filters.includeNewFinds != defaults.includeNewFinds,
+            filters.volunteerHours, filters.coop, filters.mentorship, filters.scholarships,
+            filters.hasLocation || filters.distanceKm != defaults.distanceKm
+        ].filter { $0 }.count
+    }
+
+    private func disclosureLabel(_ key: String, hint: String? = nil, selected: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(session.text(key))
+            if let hint {
+                Text(session.text(hint))
+                    .font(PortfolioTypography.callout)
+                    .foregroundStyle(Brand.mutedText(for: colorScheme))
+            }
+            if selected > 0 {
+                Text(session.text("filterOptionsSelected").replacingOccurrences(of: "{count}", with: localizedNumber(selected)))
+                    .font(PortfolioTypography.callout)
+                    .foregroundStyle(Brand.mutedText(for: colorScheme))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 4)
+    }
+
+    private func localizedNumber(_ value: Int) -> String {
+        value.formatted(.number.locale(Locale(identifier: session.language.localeIdentifier)))
+    }
+
+    private var filterActionsSection: some View {
+        Section {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 0) {
+                    saveButton
+                    resetButton
+                }
+            } else {
+                HStack(spacing: 16) {
+                    saveButton
+                    Spacer(minLength: 4)
+                    resetButton
+                }
+            }
+            if savedFilterConfirmed {
+                Label(session.text("saved"), systemImage: "checkmark.circle")
+                    .font(PortfolioTypography.callout)
+                    .accessibilityIdentifier("filter-save-confirmed")
+            }
+        }
+    }
+
+    private var saveButton: some View {
+        Button {
+            savedFilterConfirmed = false
+            saveFilterPresented = true
+        } label: {
+            Label(session.text(store.activeSavedSearchID == nil ? "saveSearch" : "updateSearch"), systemImage: "bookmark.badge.plus")
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .disabled(!storageAccess.allowsPersistentChanges)
+        .accessibilityIdentifier("save-named-search")
     }
 
     private func startNewFilter() {
@@ -1272,17 +1373,15 @@ struct OpportunityFilterSheet: View {
 
     private var doneButton: some View {
         Button(action: apply) {
-            Text(session.text("done"))
+            Text(session.text("filterShowResults"))
                 .foregroundStyle(Brand.actionForeground(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 12)
-                .frame(minWidth: 72, minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.roundedRectangle(radius: 14))
         .accessibilityIdentifier("done-filters")
     }
-
 }
 
 /// Projection runs only when filtered records are published, never on map gestures.
