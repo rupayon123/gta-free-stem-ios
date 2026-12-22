@@ -63,6 +63,12 @@ struct SubmitView: View {
             .foregroundStyle(Brand.outline(for: colorScheme))
             .accessibilityElement(children: .combine)
 
+            Link(destination: AppLegalLinks.reportIssue) {
+                Label(session.text("reportIssue"), systemImage: "exclamationmark.bubble.fill")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(StoryButtonStyle(kind: .secondary))
+
             Link(destination: AppLegalLinks.support) {
                 Label(session.text("support"), systemImage: "arrow.up.right.square.fill")
                     .frame(maxWidth: .infinity, alignment: .leading)
