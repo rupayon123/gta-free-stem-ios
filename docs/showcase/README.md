@@ -1,5 +1,16 @@
 # Screenshot provenance
 
+## December iPhone gallery
+
+Captured December 23, 2026, on an iPhone 18 Pro simulator running iOS 27. The local Debug build used [the iPhone app source at `cc3cb11`](https://github.com/rupayon123/gta-free-stem-ios/tree/cc3cb11a5fb78252288cefcd27b3419e7d64c094) with Watch app embedding disabled for this simulator build. Home shows the December 22 public live feed, while Opportunities and High School show the same feed from the app cache. The published JPEGs are resized from the 1206 × 2622 simulator PNGs.
+
+| Image | Screen | Original PNG SHA-256 |
+| --- | --- | --- |
+| [Home](2026-12-23-ios/home.jpg) | Search, High School, and live feed status. | `808b2cab132e4c495f567b65ec639a8174d3cf3c870ce049b812bcf9dd5d8072` |
+| [Browse](2026-12-23-ios/browse.jpg) | Library search, filters, and list and map controls. | `e9712e74a8eb823fe6bf9f4abf148a71074d96db155b11a464d9ac59b4b1519b` |
+| [High School](2026-12-23-ios/high-school.jpg) | Volunteer hours, co-op, and mentorship categories. | `5e7956ec21e5bcad32acdd1a321b1d122da82172bd62811c834c1e3da444c491` |
+| [Support](2026-12-23-ios/support.jpg) | Support site, privacy policy, and terms. | `0f0760505699b698184e5599f9a0594a1c06fbb75e11b6ea3ba900a8bfaa6999` |
+
 ## November iPhone gallery
 
 The four gallery images are original full-resolution PNGs from local iOS 27 simulator builds. They were captured on the evening of November 26, 2026 in Toronto (November 27 UTC), before the owner’s internal TestFlight build 80. [Current TestFlight availability](../../README.md#testflight-availability)
