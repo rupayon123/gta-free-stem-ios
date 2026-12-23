@@ -1246,6 +1246,18 @@ final class APIClientTests: XCTestCase {
         XCTAssertTrue(contents.contains("Open GTA FREE STEM on your iPhone to refresh saved events."))
     }
 
+    func testTicketLinkOnlyPrefillsProjectAndPlatform() throws {
+        let url = try XCTUnwrap(URLComponents(url: AppLegalLinks.reportIssue, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(url.scheme, "https")
+        XCTAssertEqual(url.host, "rupayon-mission-control.rupayon123.chatgpt.site")
+        XCTAssertEqual(url.path, "/report")
+        XCTAssertNil(url.fragment)
+        XCTAssertEqual(url.queryItems, [
+            URLQueryItem(name: "project", value: "gta-free-stem"),
+            URLQueryItem(name: "source", value: "ios")
+        ])
+    }
+
     func testReleaseNavigationAndSupportSurfacesPresentAsFinished() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -1266,6 +1278,10 @@ final class APIClientTests: XCTestCase {
         XCTAssertTrue(supportView.contains("AppLegalLinks.support"))
         XCTAssertTrue(supportView.contains("AppLegalLinks.privacyPolicy"))
         XCTAssertTrue(supportView.contains("AppLegalLinks.termsOfUse"))
+        for view in [settingsView, supportView] {
+            XCTAssertTrue(view.contains("AppLegalLinks.reportIssue"))
+            XCTAssertTrue(view.contains("session.text(\"privacyBody\")"))
+        }
     }
 
     func testLanguageNamesDoNotRepeatIdenticalNativeAndEnglishLabels() {

@@ -95,7 +95,7 @@ The app may request notification permission only after the user chooses to enabl
 
 Map pins are display-only; actions remain in the listing detail and external provider or directions links. The Watch companion displays a capped set of saved opportunities and archive status synced from the phone. It does not independently fetch the public feed or provide the full search and filter interface.
 
-There is no login, advertising, purchase flow, in-app feedback form, or user-submitted-content flow in this build. The Support tab does not collect personal information.
+There is no login, advertising, purchase flow or native feedback form. Report an issue in Support and Settings opens Mission Control in the browser with the project and platform selected. It sends no profile, location or saved activities. Submitting a private ticket on that website requires an email, summary and details. Name and screenshots are optional. The publisher can send one-way updates about the ticket.
 
 The app uses standard HTTPS/TLS only and does not use non-exempt encryption.
 \`\`\`
@@ -121,7 +121,7 @@ Use these answers only for build \`1.0 (12)\`.
 - Privacy manifests: the iOS/iPadOS/Mac Catalyst manifest declares Coarse Location and Other Diagnostic Data as linked, for Analytics and App Functionality, with tracking disabled. The Watch companion makes no independent public-feed request and declares no collected data.
 - Required-reason API: UserDefaults, reason \`CA92.1\`, declared in the iOS and Watch \`PrivacyInfo.xcprivacy\` files.
 
-If a future build sends profile, location, feedback, diagnostics, analytics, or submission data off-device, redo the App Privacy questionnaire before upload.
+Before upload, review the external support form, separate ticket and attachment storage, and optional AgentMail delivery against the current App Privacy questions. Recheck these answers if the app starts sending any user data directly.
 
 ## Age Rating Notes
 

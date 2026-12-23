@@ -82,7 +82,7 @@ After completing the minimum test matrix, record exactly \`TestFlight\`, \`WI_FI
 | Notifications | Declining and allowing the optional local new-opportunity alert are both understandable, do not block browsing, and do not send data or register for remote push. Confirm copy does not promise a fixed schedule because Apple controls background-refresh timing. | Pending | |
 | Localization and RTL | Language switching works; Arabic, Farsi/Persian, or Urdu layouts remain usable. | Pending | |
 | Accessibility | Large text, VoiceOver, light/dark appearance, and contrast are usable. | Pending | |
-| Support privacy | Support collects no name, email, message, or missing-opportunity submission in this build. | Pending | |
+| Support privacy | Check that Support and Settings only pass project and platform to the external report form. The form requires an email for one-way updates and marks name and screenshots optional. Check that profile data stays out of the URL. | Pending | |
 | App Store URLs | Marketing, support, privacy, and Terms URLs load; legal links open from Settings/Support; GitHub Issues accepts a non-sensitive test ticket. | Pending | |
 
 ## Platform-Specific Evidence
@@ -141,7 +141,7 @@ Expected evidence once the portal is completed. These instructions are deliberat
 
 ## Notes
 
-- Send tester feedback through TestFlight for this build; the in-app Support tab intentionally has no online form.
+- Use TestFlight for build feedback. In builds with **Report an issue**, the support form opens in the browser. Never put real contact details in signoff evidence.
 - A TestFlight upload is not an App Review submission.
 - A prior in-place development install does not satisfy these rows. Reinstall the exact final published build without deleting the app, confirm the existing data container still opens, and then test the processed TestFlight build separately.
 - The local Profile is on-device only; do not test or advertise password login, cloud recovery, or server account sync.
