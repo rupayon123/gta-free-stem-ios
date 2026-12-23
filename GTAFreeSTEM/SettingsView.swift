@@ -5,6 +5,7 @@ enum AppLegalLinks {
     static let privacyPolicy = URL(string: "https://gta-free-stem.vercel.app/privacy/")!
     static let termsOfUse = URL(string: "https://gta-free-stem.vercel.app/terms/")!
     static let support = URL(string: "https://gta-free-stem.vercel.app/support/")!
+    static let reportIssue = URL(string: "https://rupayon-mission-control.rupayon123.chatgpt.site/report?project=gta-free-stem&source=ios")!
 }
 
 struct SettingsView: View {
@@ -194,6 +195,16 @@ struct SettingsView: View {
 
             Link(destination: AppLegalLinks.support) {
                 Label(session.text("support"), systemImage: "questionmark.bubble.fill")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(StoryButtonStyle(kind: .quiet))
+
+            Text(session.text("privacyBody"))
+                .font(.subheadline)
+                .foregroundStyle(Brand.mutedText(for: colorScheme))
+
+            Link(destination: AppLegalLinks.reportIssue) {
+                Label(session.text("reportIssue"), systemImage: "exclamationmark.bubble.fill")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(StoryButtonStyle(kind: .quiet))

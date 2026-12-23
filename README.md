@@ -31,6 +31,12 @@ These four images were captured on November 26, 2026 in Toronto using iOS 27 sim
 
 There’s no account to create. Saved activities and settings stay on your device. Nearby search asks for your location when you choose it. The app can show its saved catalogue offline. Check the feed date and confirm time-sensitive details with the provider.
 
+## Get help
+
+Use [Report an issue](https://rupayon-mission-control.rupayon123.chatgpt.site/report?project=gta-free-stem&source=ios) to send a private ticket. The Support and Settings links in this source open the same web form. The app passes only the project and platform. Your on-device profile, searches, location and saved activities stay out of the ticket.
+
+The form needs an email for one-way updates, a summary and details. Your name and up to three screenshots are optional. Leave sensitive information and children's personal details out of the report. Keep the ticket number for later reference. Deleting the local app profile leaves separately submitted tickets intact.
+
 ## TestFlight availability
 
 **Friends and Family** external testers currently receive **version 1.0 (build 79)** through their existing invitation.
